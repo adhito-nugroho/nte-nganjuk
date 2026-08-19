@@ -7,7 +7,7 @@ setlocal enabledelayedexpansion
 set SERVER_USER=adit
 set SERVER_IP=127.0.0.1
 set SERVER_PORT=2222
-set "REMOTE_DIR=C:\laragon\www\sigaluh2"
+set "REMOTE_DIR=C:\laragon\www\sigaluh2\nte-nganjuk"
 set BRANCH=main
 
 :: Path penuh di server (SSH Windows PATH sering kosong/minimal)

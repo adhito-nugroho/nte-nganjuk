@@ -80,7 +80,7 @@ $top_penyuluh = $db->query("
   LEFT JOIN (SELECT penyuluh_id, SUM(target_nte) as target_nte FROM target_nte WHERE tahun=$tahun_filter GROUP BY penyuluh_id) t ON t.penyuluh_id=p.id
   WHERE d.tahun=$tahun_filter
   GROUP BY p.id, p.nama_penyuluh, k.nama_kabupaten, t.target_nte
-  ORDER BY realisasi DESC LIMIT 10
+  ORDER BY SUM(d.nte_kth)/NULLIF(COALESCE(t.target_nte,0),0) DESC, realisasi DESC LIMIT 10
 ");
 
 // ── Kumulatif per penyuluh ────────────────────────────────────
@@ -94,7 +94,7 @@ $kumul_penyuluh = $db->query("
   LEFT JOIN (SELECT penyuluh_id, SUM(target_nte) AS target_nte FROM target_nte WHERE tahun=$tahun_filter GROUP BY penyuluh_id) t ON t.penyuluh_id=p.id
   WHERE p.aktif=1
   GROUP BY p.id, p.nama_penyuluh, k.nama_kabupaten, t.target_nte
-  ORDER BY realisasi DESC
+  ORDER BY COALESCE(SUM(d.nte_kth),0)/NULLIF(COALESCE(t.target_nte,0)*$bulan_kumulatif/12,0) DESC, realisasi DESC
 ");
 
 require_once 'header.php';
@@ -263,7 +263,7 @@ require_once 'header.php';
         <div class="stat-lbl">Realisasi Kumulatif</div>
         <div class="stat-val tabular-nums" style="font-size:18px;color:var(--md-sys-color-tertiary);"><?=rupiah($nte_sd_bulan)?></div>
         <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;font-size:11.5px;">
-          <span style="color:var(--md-sys-color-on-surface-variant);">vs target prop.</span>
+          <span style="color:var(--md-sys-color-on-surface-variant);">vs target proporsional</span>
           <span style="font-weight:700;font-family:var(--font-mono);color:<?=$pct_kumul>=100?'var(--md-sys-color-tertiary)':($pct_kumul>=60?'var(--md-sys-color-secondary)':'var(--md-sys-color-error)')?>;"><?=persen_tanpa_pembulatan($pct_kumul,1)?></span>
         </div>
         <div class="prog-track"><div class="prog-fill ter" style="width:<?=min($pct_kumul,100)?>%"></div></div>
@@ -419,7 +419,7 @@ require_once 'header.php';
             <div class="stat-icon <?=$ic?>"><span class="material-symbols-outlined">percent</span></div>
             <span class="badge <?=$bc?>" style="font-size:10.5px;">Capaian</span>
           </div>
-          <div class="stat-lbl">% Realisasi vs Target Prop.</div>
+          <div class="stat-lbl">% Realisasi vs Target Proporsional</div>
           <div class="stat-val tabular-nums" style="font-size:26px;color:<?=$vc?>;"><?=persen_tanpa_pembulatan($pct_kumul,1)?></div>
           <div class="prog-track"><div class="prog-fill <?=$ic?>" style="width:<?=min($pct_kumul,100)?>%"></div></div>
         </div>
@@ -458,7 +458,7 @@ require_once 'header.php';
                 <th>#</th>
                 <th>Penyuluh</th>
                 <th style="text-align:right;">Realisasi</th>
-                <th style="text-align:right;">Target Prop.</th>
+                <th style="text-align:right;">Target Proporsional</th>
                 <th style="text-align:center;width:66px;">%</th>
               </tr>
             </thead>
@@ -561,7 +561,7 @@ if(elKab){
   });
 }
 
-// ── 3. Line: Kumulatif NTE vs Target Prop. ─────────────────────
+// ── 3. Line: Kumulatif NTE vs Target Proporsional ────────────
 const elLine = document.getElementById('chartLine');
 if(elLine){
   const kBulan = {$bulan_kumulatif};
