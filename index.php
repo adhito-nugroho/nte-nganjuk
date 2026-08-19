@@ -209,7 +209,20 @@ require_once 'header.php';
   <!-- ② Stat Cards -->
   <section class="stat-grid">
 
-    <!-- Sisa Target -->
+    <!-- 1. Total Realisasi NTE (kumulatif s.d. bulan terpilih) -->
+    <div class="card">
+      <div class="card-body">
+        <div class="stat-card-hd">
+          <div class="stat-icon pri"><span class="material-symbols-outlined">payments</span></div>
+          <span class="badge" style="background:var(--md-sys-color-tertiary-container);color:var(--md-sys-color-on-tertiary-container);font-size:10.5px;">Jan–<?=$BL[$bulan_kumulatif]?></span>
+        </div>
+        <div class="stat-lbl">Total Realisasi NTE</div>
+        <div class="stat-val tabular-nums" style="color:var(--md-sys-color-primary);"><?=rupiah($nte_sd_bulan)?></div>
+        <div class="stat-sub">dari <strong><?=number_format($trx_sd_bulan,0,',','.')?></strong> transaksi</div>
+      </div>
+    </div>
+
+    <!-- 2. Sisa Target -->
     <div class="card">
       <div class="card-body">
         <div class="stat-card-hd">
@@ -222,7 +235,7 @@ require_once 'header.php';
       </div>
     </div>
 
-    <!-- Target -->
+    <!-- 3. Target -->
     <div class="card">
       <div class="card-body">
         <div class="stat-card-hd">
@@ -240,7 +253,7 @@ require_once 'header.php';
       </div>
     </div>
 
-    <!-- Penyuluh aktif -->
+    <!-- 4. Penyuluh aktif -->
     <div class="card">
       <div class="card-body">
         <div class="stat-card-hd">
@@ -250,19 +263,6 @@ require_once 'header.php';
         <div class="stat-lbl">Penyuluh Aktif</div>
         <div class="stat-val tabular-nums"><?=$total_penyuluh?></div>
         <div class="stat-sub">Wilayah Nganjuk, Jombang, Mojokerto</div>
-      </div>
-    </div>
-
-    <!-- Kumulatif cepat -->
-    <div class="card">
-      <div class="card-body">
-        <div class="stat-card-hd">
-          <div class="stat-icon ter"><span class="material-symbols-outlined">price_check</span></div>
-          <span class="badge" style="background:var(--md-sys-color-tertiary-container);color:var(--md-sys-color-on-tertiary-container);font-size:10.5px;">Jan–<?=$BL[$bulan_kumulatif]?></span>
-        </div>
-        <div class="stat-lbl">Realisasi Kumulatif</div>
-        <div class="stat-val tabular-nums" style="font-size:18px;color:var(--md-sys-color-tertiary);"><?=rupiah($nte_sd_bulan)?></div>
-        <div class="stat-sub">dari <strong><?=number_format($trx_sd_bulan,0,',','.')?></strong> transaksi</div>
       </div>
     </div>
 
