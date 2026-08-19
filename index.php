@@ -50,16 +50,9 @@ $kumul_arr = [];
 for ($b = 1; $b <= 12; $b++) { $cum += $nte_bulan[$b] ?? 0; $kumul_arr[] = round($cum, 2); }
 $chart_kumul_data = json_encode($kumul_arr);
 
-// Target proporsional per bulan
-$target_line = [];
-for ($b = 1; $b <= 12; $b++) $target_line[] = $total_target > 0 ? round($total_target * $b / 12, 2) : null;
-$chart_target_line = json_encode($target_line);
-
 // ── Kumulatif s.d. bulan terpilih ────────────────────────────
 $nte_sd_bulan   = (float) $db->query("SELECT COALESCE(SUM(nte_kth),0) FROM data_nte WHERE tahun=$tahun_filter AND bulan<=$bulan_kumulatif")->fetch_row()[0];
 $trx_sd_bulan   = (int)   $db->query("SELECT COUNT(*) FROM data_nte WHERE tahun=$tahun_filter AND bulan<=$bulan_kumulatif")->fetch_row()[0];
-$target_prop    = $total_target > 0 ? $total_target * $bulan_kumulatif / 12 : 0;
-$pct_kumul      = $target_prop > 0 ? min($nte_sd_bulan / $target_prop * 100, 999) : 0;
 $label_kumul    = 'Jan–' . $BN[$bulan_kumulatif] . ' ' . $tahun_filter;
 
 // ── NTE per kabupaten ─────────────────────────────────────────
@@ -94,7 +87,7 @@ $kumul_penyuluh = $db->query("
   LEFT JOIN (SELECT penyuluh_id, SUM(target_nte) AS target_nte FROM target_nte WHERE tahun=$tahun_filter GROUP BY penyuluh_id) t ON t.penyuluh_id=p.id
   WHERE p.aktif=1
   GROUP BY p.id, p.nama_penyuluh, k.nama_kabupaten, t.target_nte
-  ORDER BY COALESCE(SUM(d.nte_kth),0)/NULLIF(COALESCE(t.target_nte,0)*$bulan_kumulatif/12,0) DESC, realisasi DESC
+  ORDER BY realisasi DESC
 ");
 
 require_once 'header.php';
@@ -262,11 +255,7 @@ require_once 'header.php';
         </div>
         <div class="stat-lbl">Realisasi Kumulatif</div>
         <div class="stat-val tabular-nums" style="font-size:18px;color:var(--md-sys-color-tertiary);"><?=rupiah($nte_sd_bulan)?></div>
-        <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;font-size:11.5px;">
-          <span style="color:var(--md-sys-color-on-surface-variant);">vs target proporsional</span>
-          <span style="font-weight:700;font-family:var(--font-mono);color:<?=$pct_kumul>=100?'var(--md-sys-color-tertiary)':($pct_kumul>=60?'var(--md-sys-color-secondary)':'var(--md-sys-color-error)')?>;"><?=persen_tanpa_pembulatan($pct_kumul,1)?></span>
-        </div>
-        <div class="prog-track"><div class="prog-fill ter" style="width:<?=min($pct_kumul,100)?>%"></div></div>
+        <div class="stat-sub">dari <strong><?=number_format($trx_sd_bulan,0,',','.')?></strong> transaksi</div>
       </div>
     </div>
 
@@ -396,35 +385,6 @@ require_once 'header.php';
         </div>
       </div>
 
-      <div class="card">
-        <div class="card-body">
-          <div class="stat-card-hd">
-            <div class="stat-icon sec"><span class="material-symbols-outlined">target</span></div>
-            <span class="badge badge-warning" style="font-size:10.5px;"><?=$bulan_kumulatif?>/12 bulan</span>
-          </div>
-          <div class="stat-lbl">Target Proporsional</div>
-          <div class="stat-val tabular-nums" style="font-size:18px;"><?=rupiah($target_prop)?></div>
-          <div class="stat-sub"><?=$bulan_kumulatif?>/12 × target tahunan</div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-body">
-          <?php
-          $ic = $pct_kumul>=100?'ter':($pct_kumul>=60?'sec':'err');
-          $bc = $pct_kumul>=100?'badge-success':($pct_kumul>=60?'badge-warning':'badge-danger');
-          $vc = $pct_kumul>=100?'var(--md-sys-color-tertiary)':($pct_kumul>=60?'var(--md-sys-color-secondary)':'var(--md-sys-color-error)');
-          ?>
-          <div class="stat-card-hd">
-            <div class="stat-icon <?=$ic?>"><span class="material-symbols-outlined">percent</span></div>
-            <span class="badge <?=$bc?>" style="font-size:10.5px;">Capaian</span>
-          </div>
-          <div class="stat-lbl">% Realisasi vs Target Proporsional</div>
-          <div class="stat-val tabular-nums" style="font-size:26px;color:<?=$vc?>;"><?=persen_tanpa_pembulatan($pct_kumul,1)?></div>
-          <div class="prog-track"><div class="prog-fill <?=$ic?>" style="width:<?=min($pct_kumul,100)?>%"></div></div>
-        </div>
-      </div>
-
     </div>
 
     <!-- Chart line + Tabel per penyuluh -->
@@ -435,7 +395,7 @@ require_once 'header.php';
         <div class="ch-hd">
           <div class="ch-hd-title">
             <span class="material-symbols-outlined" style="color:var(--md-sys-color-tertiary);">show_chart</span>
-            Akumulasi NTE vs Target Proporsional (<?=$tahun_filter?>)
+            Akumulasi Realisasi NTE (<?=$tahun_filter?>)
           </div>
         </div>
         <div class="card-body" style="padding:16px 18px;">
@@ -458,16 +418,10 @@ require_once 'header.php';
                 <th>#</th>
                 <th>Penyuluh</th>
                 <th style="text-align:right;">Realisasi</th>
-                <th style="text-align:right;">Target Proporsional</th>
-                <th style="text-align:center;width:66px;">%</th>
               </tr>
             </thead>
             <tbody>
-              <?php $ki=1; while($kr=$kumul_penyuluh->fetch_assoc()):
-                $tp = $kr['target_tahunan']>0 ? $kr['target_tahunan']*$bulan_kumulatif/12 : 0;
-                $pp = $tp>0 ? min($kr['realisasi']/$tp*100,999) : 0;
-                $bp = $pp>=100?'badge-success':($pp>=60?'badge-warning':'badge-danger');
-              ?>
+              <?php $ki=1; while($kr=$kumul_penyuluh->fetch_assoc()): ?>
               <tr>
                 <td class="tabular-nums text-muted"><?=$ki++?></td>
                 <td>
@@ -476,14 +430,6 @@ require_once 'header.php';
                 </td>
                 <td style="text-align:right;" class="tabular-nums">
                   <strong style="color:<?=$kr['realisasi']>0?'var(--md-sys-color-tertiary)':'var(--md-sys-color-outline)'?>;"><?=$kr['realisasi']>0?rupiah($kr['realisasi']):'—'?></strong>
-                </td>
-                <td style="text-align:right;color:var(--md-sys-color-on-surface-variant);" class="tabular-nums"><?=$tp>0?rupiah($tp):'—'?></td>
-                <td style="text-align:center;">
-                  <?php if($tp>0): ?>
-                    <span class="badge <?=$bp?> tabular-nums"><?=persen_tanpa_pembulatan($pp,1)?></span>
-                  <?php else: ?>
-                    <span style="color:var(--md-sys-color-outline);">—</span>
-                  <?php endif; ?>
                 </td>
               </tr>
               <?php endwhile; ?>
@@ -561,12 +507,11 @@ if(elKab){
   });
 }
 
-// ── 3. Line: Kumulatif NTE vs Target Proporsional ────────────
+// ── 3. Line: Akumulasi Realisasi NTE ─────────────────────────
 const elLine = document.getElementById('chartLine');
 if(elLine){
   const kBulan = {$bulan_kumulatif};
   const kData  = {$chart_kumul_data};
-  const tData  = {$chart_target_line};
 
   const ptColors = kData.map((_,i)=> i < kBulan ? 'rgba(20,108,92,0.85)' : 'rgba(180,180,180,0.4)');
   const ptRadius = kData.map((_,i)=> i===kBulan-1 ? 7 : (i<kBulan ? 4 : 2));
@@ -582,13 +527,6 @@ if(elLine){
           borderColor:'#146C5C', backgroundColor:'rgba(20,108,92,0.08)',
           borderWidth:2.5, fill:true, tension:0.35,
           pointBackgroundColor:ptColors, pointRadius:ptRadius, pointHoverRadius:8
-        },
-        {
-          label:'Target Proporsional',
-          data: tData,
-          borderColor:'#B4780A', borderDash:[6,4], borderWidth:2,
-          fill:false, tension:0, pointRadius:0, pointHoverRadius:6,
-          pointBackgroundColor:'#B4780A'
         }
       ]
     },
