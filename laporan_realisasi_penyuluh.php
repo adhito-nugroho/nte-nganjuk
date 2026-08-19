@@ -36,7 +36,7 @@ $penyuluh_data = $db->query("
   ) t ON t.penyuluh_id = p.id
   WHERE p.aktif = 1 $kab_where_p
   GROUP BY p.id, p.nama_penyuluh, k.nama_kabupaten, t.total_target
-  ORDER BY total_nte DESC, jumlah_transaksi DESC, p.nama_penyuluh
+  ORDER BY COALESCE(SUM(d.nte_kth), 0)/NULLIF(COALESCE(t.total_target, 0), 0) DESC, total_nte DESC, jumlah_transaksi DESC, p.nama_penyuluh
 ");
 
 $bulan_data = $db->query("
