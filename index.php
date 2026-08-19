@@ -44,16 +44,9 @@ $res = $db->query("SELECT bulan, SUM(nte_kth) as t FROM data_nte WHERE tahun=$ta
 while ($r = $res->fetch_assoc()) $nte_bulan[(int)$r['bulan']] = (float)$r['t'];
 $chart_bar_data = json_encode(array_map(fn($i) => $nte_bulan[$i] ?? 0, range(1,12)));
 
-// ── Kumulatif per bulan (untuk chart line) ────────────────────
-$cum = 0;
-$kumul_arr = [];
-for ($b = 1; $b <= 12; $b++) { $cum += $nte_bulan[$b] ?? 0; $kumul_arr[] = round($cum, 2); }
-$chart_kumul_data = json_encode($kumul_arr);
-
 // ── Kumulatif s.d. bulan terpilih ────────────────────────────
 $nte_sd_bulan   = (float) $db->query("SELECT COALESCE(SUM(nte_kth),0) FROM data_nte WHERE tahun=$tahun_filter AND bulan<=$bulan_kumulatif")->fetch_row()[0];
 $trx_sd_bulan   = (int)   $db->query("SELECT COUNT(*) FROM data_nte WHERE tahun=$tahun_filter AND bulan<=$bulan_kumulatif")->fetch_row()[0];
-$label_kumul    = 'Jan–' . $BN[$bulan_kumulatif] . ' ' . $tahun_filter;
 
 // ── NTE per kabupaten ─────────────────────────────────────────
 $kab_rows = $db->query("SELECT k.nama_kabupaten, SUM(d.nte_kth) as t FROM data_nte d JOIN kabupaten k ON d.kabupaten_id=k.id WHERE d.tahun=$tahun_filter GROUP BY k.id ORDER BY t DESC")->fetch_all(MYSQLI_ASSOC);
@@ -74,20 +67,6 @@ $top_penyuluh = $db->query("
   WHERE d.tahun=$tahun_filter
   GROUP BY p.id, p.nama_penyuluh, k.nama_kabupaten, t.target_nte
   ORDER BY SUM(d.nte_kth)/NULLIF(COALESCE(t.target_nte,0),0) DESC, realisasi DESC LIMIT 10
-");
-
-// ── Kumulatif per penyuluh ────────────────────────────────────
-$kumul_penyuluh = $db->query("
-  SELECT p.nama_penyuluh, k.nama_kabupaten,
-         COALESCE(SUM(d.nte_kth),0) AS realisasi,
-         COALESCE(t.target_nte,0)   AS target_tahunan
-  FROM penyuluh p
-  JOIN kabupaten k ON p.kabupaten_id=k.id
-  LEFT JOIN data_nte d ON d.penyuluh_id=p.id AND d.tahun=$tahun_filter AND d.bulan<=$bulan_kumulatif
-  LEFT JOIN (SELECT penyuluh_id, SUM(target_nte) AS target_nte FROM target_nte WHERE tahun=$tahun_filter GROUP BY penyuluh_id) t ON t.penyuluh_id=p.id
-  WHERE p.aktif=1
-  GROUP BY p.id, p.nama_penyuluh, k.nama_kabupaten, t.target_nte
-  ORDER BY realisasi DESC
 ");
 
 require_once 'header.php';
@@ -150,25 +129,13 @@ require_once 'header.php';
 .kab-dot { width:9px; height:9px; border-radius:2px; flex-shrink:0; }
 .kab-pct { font-family:var(--font-mono); font-size:11.5px; font-weight:600; margin-left:auto; flex-shrink:0; }
 
-/* ── Kumulatif section ── */
-.kumul-hd {
-  display:flex; align-items:center; gap:10px; margin-bottom:14px;
-}
-.kumul-icon {
-  width:34px; height:34px; border-radius:9px; flex-shrink:0;
-  background:var(--md-sys-color-tertiary-container); color:var(--md-sys-color-on-tertiary-container);
-  display:flex; align-items:center; justify-content:center;
-}
-.kumul-stat-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin-bottom:16px; }
-.kumul-chart-grid{ display:grid; grid-template-columns:1.15fr 1fr; gap:16px; }
-
 /* ── Responsive ── */
 @media(max-width:1200px){
-  .stat-grid,.kumul-stat-grid { grid-template-columns:repeat(2,1fr); }
-  .row2,.row2b,.kumul-chart-grid { grid-template-columns:1fr; }
+  .stat-grid { grid-template-columns:repeat(2,1fr); }
+  .row2,.row2b { grid-template-columns:1fr; }
 }
 @media(max-width:640px){
-  .stat-grid,.kumul-stat-grid { grid-template-columns:1fr; }
+  .stat-grid { grid-template-columns:1fr; }
   .kab-wrap { flex-direction:column; }
 }
 </style>
@@ -356,91 +323,6 @@ require_once 'header.php';
     </div>
   </section>
 
-  <!-- ═══════════════════════════════════════════════════════ -->
-  <!-- ⑤ KUMULATIF CAPAIAN s.d. BULAN TERPILIH               -->
-  <!-- ═══════════════════════════════════════════════════════ -->
-  <section>
-
-    <!-- Header section -->
-    <div class="kumul-hd">
-      <div class="kumul-icon"><span class="material-symbols-outlined" style="font-size:19px;">stacked_line_chart</span></div>
-      <div>
-        <div style="font-size:14.5px;font-weight:700;">Kumulatif Capaian Transaksi</div>
-        <div style="font-size:12px;color:var(--md-sys-color-on-surface-variant);">Akumulasi realisasi NTE — <strong><?=h($label_kumul)?></strong></div>
-      </div>
-    </div>
-
-    <!-- 3 stat cards kumulatif -->
-    <div class="kumul-stat-grid">
-
-      <div class="card">
-        <div class="card-body">
-          <div class="stat-card-hd">
-            <div class="stat-icon ter"><span class="material-symbols-outlined">price_check</span></div>
-            <span class="badge" style="background:var(--md-sys-color-tertiary-container);color:var(--md-sys-color-on-tertiary-container);font-size:10.5px;">Jan–<?=$BN[$bulan_kumulatif]?></span>
-          </div>
-          <div class="stat-lbl">Realisasi Kumulatif NTE</div>
-          <div class="stat-val tabular-nums" style="font-size:18px;color:var(--md-sys-color-tertiary);"><?=rupiah($nte_sd_bulan)?></div>
-          <div class="stat-sub">dari <strong><?=number_format($trx_sd_bulan,0,',','.')?></strong> transaksi</div>
-        </div>
-      </div>
-
-    </div>
-
-    <!-- Chart line + Tabel per penyuluh -->
-    <div class="kumul-chart-grid">
-
-      <!-- Chart line kumulatif -->
-      <div class="card" style="overflow:hidden;">
-        <div class="ch-hd">
-          <div class="ch-hd-title">
-            <span class="material-symbols-outlined" style="color:var(--md-sys-color-tertiary);">show_chart</span>
-            Akumulasi Realisasi NTE (<?=$tahun_filter?>)
-          </div>
-        </div>
-        <div class="card-body" style="padding:16px 18px;">
-          <canvas id="chartLine" style="width:100%;height:220px;max-height:220px;"></canvas>
-        </div>
-      </div>
-
-      <!-- Tabel kumulatif per penyuluh -->
-      <div class="card" style="overflow:hidden;">
-        <div class="ch-hd">
-          <div class="ch-hd-title">
-            <span class="material-symbols-outlined" style="color:var(--md-sys-color-tertiary);">leaderboard</span>
-            Per Penyuluh — <?=h($label_kumul)?>
-          </div>
-        </div>
-        <div style="overflow-x:auto;max-height:310px;overflow-y:auto;">
-          <table class="table mb-0" style="font-size:12.5px;">
-            <thead style="position:sticky;top:0;background:var(--md-sys-color-surface-container-low);z-index:1;">
-              <tr>
-                <th>#</th>
-                <th>Penyuluh</th>
-                <th style="text-align:right;">Realisasi</th>
-              </tr>
-            </thead>
-            <tbody>
-              <?php $ki=1; while($kr=$kumul_penyuluh->fetch_assoc()): ?>
-              <tr>
-                <td class="tabular-nums text-muted"><?=$ki++?></td>
-                <td>
-                  <div style="font-weight:600;max-width:155px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="<?=h($kr['nama_penyuluh'])?>"><?=h($kr['nama_penyuluh'])?></div>
-                  <div style="font-size:11px;color:var(--md-sys-color-on-surface-variant);"><?=h($kr['nama_kabupaten'])?></div>
-                </td>
-                <td style="text-align:right;" class="tabular-nums">
-                  <strong style="color:<?=$kr['realisasi']>0?'var(--md-sys-color-tertiary)':'var(--md-sys-color-outline)'?>;"><?=$kr['realisasi']>0?rupiah($kr['realisasi']):'—'?></strong>
-                </td>
-              </tr>
-              <?php endwhile; ?>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-    </div>
-  </section>
-
 </div><!-- .db -->
 
 <?php
@@ -507,43 +389,6 @@ if(elKab){
   });
 }
 
-// ── 3. Line: Akumulasi Realisasi NTE ─────────────────────────
-const elLine = document.getElementById('chartLine');
-if(elLine){
-  const kBulan = {$bulan_kumulatif};
-  const kData  = {$chart_kumul_data};
-
-  const ptColors = kData.map((_,i)=> i < kBulan ? 'rgba(20,108,92,0.85)' : 'rgba(180,180,180,0.4)');
-  const ptRadius = kData.map((_,i)=> i===kBulan-1 ? 7 : (i<kBulan ? 4 : 2));
-
-  new Chart(elLine, {
-    type:'line',
-    data:{
-      labels: BL,
-      datasets:[
-        {
-          label:'Realisasi Kumulatif',
-          data: kData,
-          borderColor:'#146C5C', backgroundColor:'rgba(20,108,92,0.08)',
-          borderWidth:2.5, fill:true, tension:0.35,
-          pointBackgroundColor:ptColors, pointRadius:ptRadius, pointHoverRadius:8
-        }
-      ]
-    },
-    options:{
-      responsive:false, maintainAspectRatio:false,
-      interaction:{mode:'index',intersect:false},
-      plugins:{
-        legend:{display:true,position:'top',labels:{font:{size:11},boxWidth:12,padding:10}},
-        tooltip:{...tip,callbacks:{label:c=>' '+c.dataset.label+': '+fmtRupiah(c.raw)}}
-      },
-      scales:{
-        y:{ticks:{callback:fmtShort,font:{family:"'Roboto Mono',monospace",size:10},color:'#46464F'},grid:{color:'#E9E7F0'}},
-        x:{ticks:{font:{size:11},color:(v)=>v.index<kBulan?'#1B1B21':'#AAAAAA'},grid:{display:false}}
-      }
-    }
-  });
-}
 </script>
 JS;
 
