@@ -34,7 +34,6 @@ if (!in_array($tahun_filter, $tahun_options)) {
 // ── Stats tahunan ──────────────────────────────────────────────
 $total_nte       = (float) $db->query("SELECT COALESCE(SUM(nte_kth),0) FROM data_nte WHERE tahun=$tahun_filter")->fetch_row()[0];
 $total_target    = (float) $db->query("SELECT COALESCE(SUM(target_nte),0) FROM target_nte WHERE tahun=$tahun_filter")->fetch_row()[0];
-$total_transaksi = (int)   $db->query("SELECT COUNT(*) FROM data_nte WHERE tahun=$tahun_filter")->fetch_row()[0];
 $total_penyuluh  = (int)   $db->query("SELECT COUNT(*) FROM penyuluh WHERE aktif=1")->fetch_row()[0];
 $pct_realisasi   = $total_target > 0 ? min($total_nte / $total_target * 100, 999) : 0;
 
@@ -44,9 +43,49 @@ $res = $db->query("SELECT bulan, SUM(nte_kth) as t FROM data_nte WHERE tahun=$ta
 while ($r = $res->fetch_assoc()) $nte_bulan[(int)$r['bulan']] = (float)$r['t'];
 $chart_bar_data = json_encode(array_map(fn($i) => $nte_bulan[$i] ?? 0, range(1,12)));
 
+// Warna bar: bulan s.d. periode berjalan normal, bulan berikutnya abu-abu "belum berjalan"
+$bar_colors = []; $bar_borders = []; $bar_hover = [];
+for ($i = 1; $i <= 12; $i++) {
+    if ($i <= $bulan_akhir) {
+        $bar_colors[]  = 'rgba(57,73,171,0.18)';
+        $bar_borders[] = '#3949AB';
+        $bar_hover[]   = '#3949AB';
+    } else {
+        $bar_colors[]  = 'rgba(170,170,185,0.10)';
+        $bar_borders[] = 'rgba(170,170,185,0.55)';
+        $bar_hover[]   = 'rgba(170,170,185,0.35)';
+    }
+}
+$chart_bar_colors  = json_encode($bar_colors);
+$chart_bar_borders = json_encode($bar_borders);
+$chart_bar_hover   = json_encode($bar_hover);
+
 // ── Kumulatif s.d. bulan terpilih ────────────────────────────
 $nte_sd_bulan   = (float) $db->query("SELECT COALESCE(SUM(nte_kth),0) FROM data_nte WHERE tahun=$tahun_filter AND bulan<=$bulan_kumulatif")->fetch_row()[0];
 $trx_sd_bulan   = (int)   $db->query("SELECT COUNT(*) FROM data_nte WHERE tahun=$tahun_filter AND bulan<=$bulan_kumulatif")->fetch_row()[0];
+
+// ── Sisa target (Target Tahunan − Realisasi Kumulatif) ───────
+$sisa_target = $total_target - $nte_sd_bulan;
+
+// ── Indikator progress: capaian vs target linear (bulan/12) ──
+$target_linear_pct = $bulan_akhir > 0 ? $bulan_akhir / 12 * 100 : 0;
+$ratio_linear      = $target_linear_pct > 0 ? $pct_realisasi / $target_linear_pct * 100 : 0;
+if ($target_linear_pct <= 0) {
+    $prog_class = 'err'; $prog_color = 'var(--md-sys-color-error)';
+    $prog_label = 'Belum masuk periode berjalan';
+} elseif ($ratio_linear >= 100) {
+    $prog_class = 'ter'; $prog_color = 'var(--md-sys-color-tertiary)';
+    $prog_label = 'capaian sesuai/melebihi target';
+} elseif ($ratio_linear >= 80) {
+    $prog_class = 'sec'; $prog_color = 'var(--md-sys-color-secondary)';
+    $prog_label = 'capaian mendekati target';
+} else {
+    $prog_class = 'err'; $prog_color = 'var(--md-sys-color-error)';
+    $prog_label = 'capaian di bawah target';
+}
+$target_linear_label = $target_linear_pct > 0
+    ? 'Target linear ' . $BN[$bulan_akhir] . ': ' . number_format($target_linear_pct, 1, ',', '.') . '% — ' . $prog_label
+    : $prog_label;
 
 // ── NTE per kabupaten ─────────────────────────────────────────
 $kab_rows = $db->query("SELECT k.nama_kabupaten, SUM(d.nte_kth) as t FROM data_nte d JOIN kabupaten k ON d.kabupaten_id=k.id WHERE d.tahun=$tahun_filter GROUP BY k.id ORDER BY t DESC")->fetch_all(MYSQLI_ASSOC);
@@ -170,16 +209,16 @@ require_once 'header.php';
   <!-- ② Stat Cards -->
   <section class="stat-grid">
 
-    <!-- Realisasi NTE -->
+    <!-- Sisa Target -->
     <div class="card">
       <div class="card-body">
         <div class="stat-card-hd">
-          <div class="stat-icon pri"><span class="material-symbols-outlined">payments</span></div>
-          <span class="badge badge-primary tabular-nums"><?=$tahun_filter?></span>
+          <div class="stat-icon err"><span class="material-symbols-outlined">hourglass_bottom</span></div>
+          <span class="badge" style="background:var(--md-sys-color-error-container);color:var(--md-sys-color-on-error-container);">Sisa</span>
         </div>
-        <div class="stat-lbl">Total Realisasi NTE</div>
-        <div class="stat-val tabular-nums"><?=rupiah($total_nte)?></div>
-        <div class="stat-sub">dari <strong><?=number_format($total_transaksi,0,',','.')?></strong> transaksi</div>
+        <div class="stat-lbl">Sisa Target NTE</div>
+        <div class="stat-val tabular-nums"><?=rupiah($sisa_target)?></div>
+        <div class="stat-sub">Target tahunan &minus; realisasi kumulatif s.d. <?=$BN[$bulan_kumulatif]?></div>
       </div>
     </div>
 
@@ -194,9 +233,10 @@ require_once 'header.php';
         <div class="stat-val tabular-nums"><?=rupiah($total_target)?></div>
         <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;font-size:11.5px;">
           <span style="color:var(--md-sys-color-on-surface-variant);">Capaian tahun</span>
-          <span style="font-weight:700;font-family:var(--font-mono);color:<?=$pct_realisasi>=100?'var(--md-sys-color-tertiary)':($pct_realisasi>=60?'var(--md-sys-color-secondary)':'var(--md-sys-color-error)')?>;"><?=persen_tanpa_pembulatan($pct_realisasi,1)?></span>
+          <span style="font-weight:700;font-family:var(--font-mono);color:<?=$prog_color?>;"><?=persen_tanpa_pembulatan($pct_realisasi,1)?></span>
         </div>
-        <div class="prog-track"><div class="prog-fill sec" style="width:<?=min($pct_realisasi,100)?>%"></div></div>
+        <div class="prog-track"><div class="prog-fill <?=$prog_class?>" style="width:<?=min($pct_realisasi,100)?>%"></div></div>
+        <div style="font-size:11px;color:<?=$prog_color?>;margin-top:6px;line-height:1.35;"><?=h($target_linear_label)?></div>
       </div>
     </div>
 
@@ -350,6 +390,7 @@ const BL = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agt','Sep','Okt','Nov','D
 // ── 1. Bar: NTE per Bulan ──────────────────────────────────────
 const elBar = document.getElementById('chartBar');
 if(elBar){
+  const bulanAkhir = {$bulan_akhir};
   new Chart(elBar, {
     type:'bar',
     data:{
@@ -357,17 +398,25 @@ if(elBar){
       datasets:[{
         label:'Realisasi NTE',
         data: {$chart_bar_data},
-        backgroundColor:'rgba(57,73,171,0.18)',
-        borderColor:'#3949AB', borderWidth:2, borderRadius:7,
-        hoverBackgroundColor:'#3949AB'
+        backgroundColor: {$chart_bar_colors},
+        borderColor: {$chart_bar_borders}, borderWidth:2, borderRadius:7,
+        hoverBackgroundColor: {$chart_bar_hover}
       }]
     },
     options:{
       responsive:false, maintainAspectRatio:false,
-      plugins:{legend:{display:false}, tooltip:tip},
+      plugins:{
+        legend:{display:false},
+        tooltip:{...tip,callbacks:{
+          label:c=>{
+            if(c.dataIndex>=bulanAkhir) return ' Belum berjalan';
+            return ' '+fmtRupiah(c.raw);
+          }
+        }}
+      },
       scales:{
         y:{ticks:{callback:fmtShort,font:{family:"'Roboto Mono',monospace",size:10},color:'#46464F'},grid:{color:'#E9E7F0'}},
-        x:{ticks:{font:{size:11},color:'#46464F'},grid:{display:false}}
+        x:{ticks:{font:{size:11},color:(v)=>v.index>=bulanAkhir?'#AAAAAA':'#46464F'},grid:{display:false}}
       }
     }
   });
