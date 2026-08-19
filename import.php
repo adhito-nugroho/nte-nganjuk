@@ -1,0 +1,840 @@
+<?php
+require_once 'config.php';
+$pageTitle = 'Import Data';
+$db = getDB();
+
+$colHash = $db->query("SHOW COLUMNS FROM import_log LIKE 'file_hash'");
+if ($colHash && $colHash->num_rows === 0) {
+    $db->query("ALTER TABLE import_log ADD COLUMN file_hash VARCHAR(64) NULL DEFAULT NULL");
+    @$db->query("CREATE INDEX idx_import_log_file_hash ON import_log (file_hash)");
+}
+$colStoredName = $db->query("SHOW COLUMNS FROM import_log LIKE 'stored_filename'");
+if ($colStoredName && $colStoredName->num_rows === 0) {
+    $db->query("ALTER TABLE import_log ADD COLUMN stored_filename VARCHAR(255) NULL DEFAULT NULL");
+}
+$colFileSize = $db->query("SHOW COLUMNS FROM import_log LIKE 'file_size'");
+if ($colFileSize && $colFileSize->num_rows === 0) {
+    $db->query("ALTER TABLE import_log ADD COLUMN file_size BIGINT UNSIGNED NULL DEFAULT NULL");
+}
+$colMimeType = $db->query("SHOW COLUMNS FROM import_log LIKE 'mime_type'");
+if ($colMimeType && $colMimeType->num_rows === 0) {
+    $db->query("ALTER TABLE import_log ADD COLUMN mime_type VARCHAR(120) NULL DEFAULT NULL");
+}
+
+define('IMPORT_ARCHIVE_DIR', __DIR__ . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . 'imports');
+if (!is_dir(IMPORT_ARCHIVE_DIR)) {
+    @mkdir(IMPORT_ARCHIVE_DIR, 0775, true);
+}
+
+$msg = ''; $msgType = ''; $errors = [];
+$tablesToReplace = [
+    'data_nte',
+    'target_nte',
+    'import_log',
+    'jenis_produk',
+    'kategori_produk',
+    'penyuluh',
+    'kabupaten',
+    'provinsi'
+];
+
+function importArchivePath(?string $storedFilename): ?string {
+    if (!$storedFilename || basename($storedFilename) !== $storedFilename) {
+        return null;
+    }
+
+    $path = IMPORT_ARCHIVE_DIR . DIRECTORY_SEPARATOR . $storedFilename;
+    return is_file($path) ? $path : null;
+}
+
+function safeDownloadFilename(string $filename): string {
+    $filename = trim(str_replace(["\r", "\n"], '', $filename));
+    return $filename !== '' ? $filename : 'file-import.xlsx';
+}
+
+function createStoredImportFilename(string $originalName, string $fileHash, string $ext): string {
+    $base = preg_replace('/[^A-Za-z0-9._-]+/', '_', pathinfo($originalName, PATHINFO_FILENAME));
+    $base = trim((string) $base, '._-');
+    if ($base === '') {
+        $base = 'import';
+    }
+    $base = substr($base, 0, 80);
+    $hashPart = substr($fileHash, 0, 16);
+    return date('Ymd_His') . '_' . $hashPart . '_' . $base . '.' . $ext;
+}
+
+function formatFileSize(?int $bytes): string {
+    if (!$bytes || $bytes < 1) {
+        return '-';
+    }
+
+    $units = ['B', 'KB', 'MB', 'GB'];
+    $size = (float) $bytes;
+    $unitIndex = 0;
+    while ($size >= 1024 && $unitIndex < count($units) - 1) {
+        $size /= 1024;
+        $unitIndex++;
+    }
+
+    return rtrim(rtrim(number_format($size, 1, ',', '.'), '0'), ',') . ' ' . $units[$unitIndex];
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['download_import'])) {
+    $downloadId = (int) $_GET['download_import'];
+    if ($downloadId < 1) {
+        http_response_code(404);
+        exit('File import tidak ditemukan.');
+    }
+
+    $stmt = $db->prepare('SELECT filename, stored_filename, file_size, mime_type FROM import_log WHERE id = ? LIMIT 1');
+    $stmt->bind_param('i', $downloadId);
+    $stmt->execute();
+    $row = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+
+    $archivePath = $row ? importArchivePath($row['stored_filename'] ?? null) : null;
+    if (!$row || !$archivePath) {
+        http_response_code(404);
+        exit('File import tidak tersedia untuk diunduh.');
+    }
+
+    $downloadName = safeDownloadFilename($row['filename'] ?? 'file-import.xlsx');
+    $mimeType = $row['mime_type'] ?: 'application/octet-stream';
+    $fileSize = is_numeric($row['file_size'] ?? null) ? (int) $row['file_size'] : filesize($archivePath);
+
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+    header('Content-Type: ' . $mimeType);
+    header('Content-Length: ' . $fileSize);
+    header('Content-Disposition: attachment; filename="' . addcslashes($downloadName, "\\\"") . '"; filename*=UTF-8\'\'' . rawurlencode($downloadName));
+    header('X-Content-Type-Options: nosniff');
+    readfile($archivePath);
+    exit;
+}
+
+function parseExcelNumber($value) {
+    if (is_numeric($value)) {
+        return (float)$value;
+    }
+
+    $str = trim((string)$value);
+    if ($str === '') {
+        return 0.0;
+    }
+
+    $str = preg_replace('/[^0-9,.\-]/', '', $str);
+    if ($str === '' || $str === '-' || $str === '.' || $str === ',') {
+        return 0.0;
+    }
+
+    $hasComma = strpos($str, ',') !== false;
+    $hasDot = strpos($str, '.') !== false;
+
+    if ($hasComma && $hasDot) {
+        // Gunakan pemisah yang paling kanan sebagai desimal.
+        $lastComma = strrpos($str, ',');
+        $lastDot = strrpos($str, '.');
+        if ($lastDot > $lastComma) {
+            // Format seperti 9,000,000.50
+            $str = str_replace(',', '', $str);
+        } else {
+            // Format seperti 9.000.000,50
+            $str = str_replace('.', '', $str);
+            $str = str_replace(',', '.', $str);
+        }
+    } elseif ($hasDot && !$hasComma) {
+        // Jika hanya titik:
+        // - 900.000 atau 4.500.000 => titik = ribuan
+        // - 2.5 => titik = desimal
+        if (preg_match('/^-?\d{1,3}(\.\d{3})+$/', $str)) {
+            $str = str_replace('.', '', $str);
+        }
+    } elseif ($hasComma && !$hasDot) {
+        // Jika hanya koma:
+        // - 1,250,000 => koma = ribuan
+        // - 2,5 => koma = desimal
+        if (preg_match('/^-?\d{1,3}(,\d{3})+$/', $str)) {
+            $str = str_replace(',', '', $str);
+        } else {
+            $str = str_replace(',', '.', $str);
+        }
+    }
+
+    return is_numeric($str) ? (float)$str : 0.0;
+}
+
+function getOrCreateProvinsi(mysqli $db, string $nama): int {
+    $stmt = $db->prepare('SELECT id FROM provinsi WHERE nama_provinsi=? LIMIT 1');
+    $stmt->bind_param('s', $nama);
+    $stmt->execute();
+    $res = $stmt->get_result();
+    if ($row = $res->fetch_assoc()) {
+        return (int) $row['id'];
+    }
+
+    $stmt = $db->prepare('INSERT INTO provinsi (nama_provinsi) VALUES (?)');
+    $stmt->bind_param('s', $nama);
+    $stmt->execute();
+    return (int) $db->insert_id;
+}
+
+function getOrCreateKabupaten(mysqli $db, string $nama, int $provinsiId): int {
+    $stmt = $db->prepare('SELECT id FROM kabupaten WHERE nama_kabupaten=? AND provinsi_id=? LIMIT 1');
+    $stmt->bind_param('si', $nama, $provinsiId);
+    $stmt->execute();
+    $res = $stmt->get_result();
+    if ($row = $res->fetch_assoc()) {
+        return (int) $row['id'];
+    }
+
+    $stmt = $db->prepare('INSERT INTO kabupaten (nama_kabupaten, provinsi_id) VALUES (?, ?)');
+    $stmt->bind_param('si', $nama, $provinsiId);
+    $stmt->execute();
+    return (int) $db->insert_id;
+}
+
+function getOrCreatePenyuluh(mysqli $db, string $nama, int $kabupatenId): int {
+    $stmt = $db->prepare('SELECT id FROM penyuluh WHERE nama_penyuluh=? LIMIT 1');
+    $stmt->bind_param('s', $nama);
+    $stmt->execute();
+    $res = $stmt->get_result();
+    if ($row = $res->fetch_assoc()) {
+        return (int) $row['id'];
+    }
+
+    $stmt = $db->prepare('INSERT INTO penyuluh (nama_penyuluh, kabupaten_id) VALUES (?, ?)');
+    $stmt->bind_param('si', $nama, $kabupatenId);
+    $stmt->execute();
+    return (int) $db->insert_id;
+}
+
+function getOrCreateKategoriProduk(mysqli $db, string $nama): ?int {
+    if ($nama === '') {
+        return null;
+    }
+
+    $stmt = $db->prepare('SELECT id FROM kategori_produk WHERE nama_kategori=? LIMIT 1');
+    $stmt->bind_param('s', $nama);
+    $stmt->execute();
+    $res = $stmt->get_result();
+    if ($row = $res->fetch_assoc()) {
+        return (int) $row['id'];
+    }
+
+    $stmt = $db->prepare('INSERT INTO kategori_produk (nama_kategori) VALUES (?)');
+    $stmt->bind_param('s', $nama);
+    $stmt->execute();
+    return (int) $db->insert_id;
+}
+
+function getOrCreateJenisProduk(mysqli $db, string $nama, ?int $kategoriId): ?int {
+    if ($nama === '') {
+        return null;
+    }
+
+    $stmt = $db->prepare('SELECT id FROM jenis_produk WHERE nama_produk=? LIMIT 1');
+    $stmt->bind_param('s', $nama);
+    $stmt->execute();
+    $res = $stmt->get_result();
+    if ($row = $res->fetch_assoc()) {
+        return (int) $row['id'];
+    }
+
+    $stmt = $db->prepare('INSERT INTO jenis_produk (nama_produk, kategori_id) VALUES (?, ?)');
+    $stmt->bind_param('si', $nama, $kategoriId);
+    $stmt->execute();
+    return (int) $db->insert_id;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_FILES['file_excel']) || isset($_POST['action']))) {
+    $action = $_POST['action'] ?? '';
+
+    if ($action === 'check_import_filename') {
+        header('Content-Type: application/json; charset=utf-8');
+        $filename = trim($_POST['filename'] ?? '');
+        if ($filename === '') {
+            echo json_encode(['ok' => false, 'error' => 'Nama file tidak valid']);
+            exit;
+        }
+        $fileHashIn = strtolower(preg_replace('/[^a-f0-9]/', '', (string) ($_POST['file_hash'] ?? '')));
+        $hasValidHash = strlen($fileHashIn) === 64 && ctype_xdigit($fileHashIn);
+
+        $mapRow = static function (array $r): array {
+            return [
+                'id' => (int) $r['id'],
+                'filename' => $r['filename'],
+                'imported_at' => $r['imported_at'],
+                'total_rows' => (int) $r['total_rows'],
+                'success_rows' => (int) $r['success_rows'],
+                'failed_rows' => (int) $r['failed_rows'],
+            ];
+        };
+
+        $nameMatch = null;
+        $stmt = $db->prepare('SELECT id, filename, imported_at, total_rows, success_rows, failed_rows FROM import_log WHERE filename = ? ORDER BY imported_at DESC LIMIT 1');
+        $stmt->bind_param('s', $filename);
+        $stmt->execute();
+        $res = $stmt->get_result();
+        if ($row = $res->fetch_assoc()) {
+            $nameMatch = $mapRow($row);
+        }
+        $stmt->close();
+
+        $contentMatch = null;
+        if ($hasValidHash) {
+            $stmt = $db->prepare('SELECT id, filename, imported_at, total_rows, success_rows, failed_rows FROM import_log WHERE file_hash = ? ORDER BY imported_at DESC LIMIT 1');
+            $stmt->bind_param('s', $fileHashIn);
+            $stmt->execute();
+            $res = $stmt->get_result();
+            if ($row = $res->fetch_assoc()) {
+                $contentMatch = $mapRow($row);
+            }
+            $stmt->close();
+        }
+
+        echo json_encode([
+            'ok' => true,
+            'content_check_done' => $hasValidHash,
+            'name_match' => $nameMatch,
+            'content_match' => $contentMatch,
+            'previously_imported' => $nameMatch !== null || $contentMatch !== null,
+        ]);
+        exit;
+    }
+
+    if (isset($_FILES['file_excel'])) {
+        $file = $_FILES['file_excel'];
+        $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+        $importMode = ($_POST['import_mode'] ?? 'append') === 'replace' ? 'replace' : 'append';
+
+        if (!in_array($ext, ['xlsx', 'xls', 'html', 'htm'], true)) {
+            $msg = 'Format file tidak valid. Harap upload file .xls, .xlsx, atau .html';
+            $msgType = 'danger';
+        } elseif (($file['size'] ?? 0) > 50 * 1024 * 1024) {
+            $msg = 'Ukuran file terlalu besar. Maksimal 50 MB.';
+            $msgType = 'danger';
+        } elseif ($file['error'] !== UPLOAD_ERR_OK) {
+            $msg = 'Error upload file: ' . $file['error'];
+            $msgType = 'danger';
+        } else {
+        $tmpPath = sys_get_temp_dir() . '/' . uniqid('nte_') . '.' . $ext;
+        if (!move_uploaded_file($file['tmp_name'], $tmpPath)) {
+            $msg = 'Gagal menyimpan file upload sementara.';
+            $msgType = 'danger';
+            $tmpPath = null;
+        } else {
+        $fileHash = hash_file('sha256', $tmpPath);
+        $fileSize = (int) filesize($tmpPath);
+        $mimeType = function_exists('mime_content_type') ? (mime_content_type($tmpPath) ?: 'application/octet-stream') : 'application/octet-stream';
+
+        // Parse Excel dengan PHP murni (SimpleXLSX)
+        // Karena kita menggunakan PHP native, baca via CSV/python atau SimpleXLSX
+        // Kita pakai pendekatan: baca file dengan PhpSpreadsheet jika ada, atau fallback
+        
+        $success = 0; $failed = 0; $errors = [];
+
+        // Cek apakah PhpSpreadsheet tersedia
+        if (class_exists('PhpOffice\PhpSpreadsheet\IOFactory')) {
+            $savedArchivePath = null;
+            try {
+                $spreadsheet = \PhpOffice\PhpSpreadsheet\IOFactory::load($tmpPath);
+                $sheet = $spreadsheet->getActiveSheet();
+                $rows = $sheet->toArray(null, true, true, false);
+                
+                $db->begin_transaction();
+
+                if ($importMode === 'replace') {
+                    $db->query("SET FOREIGN_KEY_CHECKS=0");
+                    foreach ($tablesToReplace as $tbl) {
+                        $db->query("TRUNCATE TABLE $tbl");
+                    }
+                    $db->query("SET FOREIGN_KEY_CHECKS=1");
+                }
+                
+                // Cek/insert penyuluh, kategori, produk sebelum data
+                foreach (array_slice($rows, 1) as $rowNum => $row) {
+                    if (empty($row[11]) || empty($row[4])) continue; // skip jika no penyuluh/tahun
+                    
+                    $provinsi = trim($row[1] ?? '');
+                    $kabupaten = trim($row[2] ?? '');
+                    $nama_kelompok = trim($row[3] ?? '');
+                    $tahun = (int)($row[4] ?? 0);
+                    $bulan = (int)($row[5] ?? 0);
+                    $barang_jasa = trim($row[6] ?? '');
+                    $jenis_produk = trim($row[7] ?? '');
+                    $jumlah = parseExcelNumber($row[8] ?? 0);
+                    $satuan = trim($row[9] ?? '');
+                    $nte_kth = parseExcelNumber($row[10] ?? 0);
+                    $penyuluh = trim($row[11] ?? '');
+                    
+                    if (!$tahun || !$penyuluh) continue;
+                    
+                    $prov_id = getOrCreateProvinsi($db, $provinsi);
+                    $kab_id = getOrCreateKabupaten($db, $kabupaten, $prov_id);
+                    $penyuluh_id = getOrCreatePenyuluh($db, $penyuluh, $kab_id);
+                    $kat_id = getOrCreateKategoriProduk($db, $barang_jasa);
+                    $produk_id = getOrCreateJenisProduk($db, $jenis_produk, $kat_id);
+
+                    // Insert data NTE (semua baris sesuai file excel).
+                    $stmt = $db->prepare("INSERT INTO data_nte (penyuluh_id, kabupaten_id, kategori_id, jenis_produk_id, nama_kelompok, tahun, bulan, jumlah_penjualan, satuan, nte_kth)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                    $stmt->bind_param('iiiisiidsd', $penyuluh_id, $kab_id, $kat_id, $produk_id, $nama_kelompok, $tahun, $bulan, $jumlah, $satuan, $nte_kth);
+                    if ($stmt->execute()) $success++;
+                    else { $failed++; $errors[] = "Baris ".($rowNum+2).": ".$stmt->error; }
+                }
+
+                // Arsip file asli agar bisa diunduh ulang dari riwayat import.
+                $totalRows = $success + $failed;
+                $logName = $file['name'];
+                $storedFilename = createStoredImportFilename($logName, $fileHash, $ext);
+                $archivePath = IMPORT_ARCHIVE_DIR . DIRECTORY_SEPARATOR . $storedFilename;
+                if (!is_dir(IMPORT_ARCHIVE_DIR) || !copy($tmpPath, $archivePath)) {
+                    throw new RuntimeException('Data berhasil diproses, tetapi file import gagal disimpan ke arsip.');
+                }
+                $savedArchivePath = $archivePath;
+
+                // Log import (nama + hash isi file SHA-256 + arsip file asli)
+                $stmtLog = $db->prepare('INSERT INTO import_log (filename, file_hash, stored_filename, file_size, mime_type, total_rows, success_rows, failed_rows) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+                $stmtLog->bind_param('sssisiii', $logName, $fileHash, $storedFilename, $fileSize, $mimeType, $totalRows, $success, $failed);
+                $stmtLog->execute();
+                $stmtLog->close();
+
+                $db->commit();
+                
+                $modeLabel = $importMode === 'replace' ? 'Mode ganti semua data' : 'Mode tambah ke data yang ada';
+                $msg = "$modeLabel selesai. <strong>$success baris</strong> berhasil diimport" . ($failed>0 ? ", $failed baris gagal." : ".");
+                $msgType = $failed > 0 ? 'warning' : 'success';
+            } catch (Exception $e) {
+                $db->rollback();
+                $db->query("SET FOREIGN_KEY_CHECKS=1");
+                if ($savedArchivePath && is_file($savedArchivePath)) {
+                    unlink($savedArchivePath);
+                }
+                $msg = 'Error: ' . $e->getMessage();
+                $msgType = 'danger';
+            }
+        } else {
+            $msg = '<strong>PhpSpreadsheet tidak terinstall.</strong> Jalankan: <code>composer require phpoffice/phpspreadsheet</code> di folder aplikasi.';
+            $msgType = 'warning';
+        }
+        
+            if ($tmpPath && is_file($tmpPath)) {
+                unlink($tmpPath);
+            }
+        }
+        }
+    }
+}
+
+// Summary + history import
+$total_records = (int) $db->query("SELECT COUNT(*) AS c FROM data_nte")->fetch_assoc()['c'];
+$jumlah_import = (int) $db->query("SELECT COUNT(*) AS c FROM import_log")->fetch_assoc()['c'];
+$import_terakhir = $db->query("SELECT MAX(imported_at) AS last_import FROM import_log")->fetch_assoc()['last_import'] ?? null;
+$import_history = $db->query("SELECT * FROM import_log ORDER BY imported_at DESC LIMIT 20");
+
+require_once 'header.php';
+?>
+
+<div class="import-page-wrap">
+  <div class="row g-3 mb-4 import-summary-row">
+    <div class="col-md-4">
+      <div class="import-summary-card">
+        <div class="import-summary-label">Total Record Saat Ini</div>
+        <div class="import-summary-value text-success"><?=number_format($total_records, 0, ',', '.')?></div>
+      </div>
+    </div>
+    <div class="col-md-4">
+      <div class="import-summary-card">
+        <div class="import-summary-label">Jumlah Import</div>
+        <div class="import-summary-value text-primary"><?=number_format($jumlah_import, 0, ',', '.')?></div>
+      </div>
+    </div>
+    <div class="col-md-4">
+      <div class="import-summary-card">
+        <div class="import-summary-label">Import Terakhir</div>
+        <div class="import-summary-value import-summary-date">
+          <?=$import_terakhir ? h(date('d M Y', strtotime($import_terakhir))) : '-'?>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<?php if ($msg): ?>
+<div class="alert alert-<?=$msgType?> alert-dismissible fade show" role="alert">
+  <i class="bi bi-<?=$msgType=='success'?'check-circle-fill':($msgType=='danger'?'x-circle-fill':'exclamation-triangle-fill')?> me-2"></i>
+  <?=$msg?>
+  <?php if (!empty($errors)): ?>
+    <div class="mt-2" style="font-size:12px">
+      <?php foreach(array_slice($errors, 0, 5) as $e): ?>
+        <div>&bull; <?=htmlspecialchars($e)?></div>
+      <?php endforeach; ?>
+    </div>
+  <?php endif; ?>
+  <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+</div>
+<?php endif; ?>
+
+  <div class="card import-main-card mb-4">
+    <div class="card-body">
+      <h5 class="import-section-title"><i class="bi bi-box-arrow-in-down text-primary me-2"></i>Import File Excel / HTML</h5>
+
+      <div class="import-format-note mb-3 p-3" style="border-radius:14px;background:var(--md-sys-color-surface-container);border:1px solid var(--md-sys-color-outline-variant);">
+        <div class="d-flex align-items-center gap-2 mb-2">
+          <i class="bi bi-exclamation-triangle-fill text-warning"></i>
+          <strong>Format File yang Didukung:</strong>
+          <span class="text-muted" style="font-size:12.5px;">File .xls (HTML format dari aplikasi), .xlsx (Excel), atau .html dengan tabel data NTE.</span>
+        </div>
+        <div class="mt-2">
+          <div class="fw-semibold text-muted mb-2" style="font-size:12px;">Kolom yang dibutuhkan:</div>
+          <div class="d-flex flex-wrap gap-1">
+            <span class="badge bg-light text-dark border">No</span>
+            <span class="badge bg-light text-dark border">Provinsi</span>
+            <span class="badge bg-light text-dark border">Kab/Kota</span>
+            <span class="badge bg-light text-dark border">Nama Kelompok</span>
+            <span class="badge bg-light text-dark border">Tahun</span>
+            <span class="badge bg-light text-dark border">Bulan</span>
+            <span class="badge bg-light text-dark border">Barang/Jasa</span>
+            <span class="badge bg-light text-dark border">Jenis Produk</span>
+            <span class="badge bg-light text-dark border">Jumlah Penjualan</span>
+            <span class="badge bg-light text-dark border">Satuan</span>
+            <span class="badge bg-light text-dark border">NTE KTH</span>
+            <span class="badge bg-light text-dark border">Penyuluh</span>
+          </div>
+        </div>
+      </div>
+
+      <form method="POST" enctype="multipart/form-data" id="importForm">
+        <label class="import-field-label">Pilih File</label>
+        <div class="upload-area import-upload-area mb-3" id="uploadArea" role="button" tabindex="0" aria-label="Pilih file untuk diupload">
+          <i class="bi bi-folder-fill import-upload-icon fs-1 text-primary"></i>
+          <div class="mt-2 import-upload-title fw-semibold">Klik untuk memilih file atau drag & drop di sini</div>
+          <div class="import-upload-subtitle text-muted" style="font-size:12px;">.xls, .xlsx, .html &bull; Maks 50 MB</div>
+        </div>
+        <input type="file" name="file_excel" id="fileInput" accept=".xlsx,.xls,.html,.htm" class="d-none">
+        <div id="filePreview" class="d-none mb-3 import-file-preview p-3 border rounded-3 bg-white">
+          <div class="d-flex align-items-center gap-2">
+            <i class="bi bi-file-earmark-spreadsheet-fill text-success fs-4"></i>
+            <div>
+              <div id="fileName" class="import-file-name fw-semibold"></div>
+              <div id="fileSize" class="import-file-size text-muted" style="font-size:12px;"></div>
+            </div>
+            <button type="button" onclick="clearFile()" class="btn btn-sm btn-link text-danger ms-auto p-0" aria-label="Hapus file"><i class="bi bi-x-lg"></i></button>
+          </div>
+        </div>
+
+        <label class="import-field-label">Mode Import</label>
+        <div class="import-mode-row mb-3" role="radiogroup" aria-label="Mode import">
+          <label class="import-mode-option active" tabindex="0">
+            <input type="radio" name="import_mode" value="append" checked class="form-check-input mt-0 me-1">
+            <i class="bi bi-plus-lg text-primary fs-5"></i>
+            <div>
+              <div class="fw-semibold">Tambah ke data yang ada</div>
+              <div class="text-muted" style="font-size:12px;">Menambahkan data baru tanpa menghapus data sebelumnya</div>
+            </div>
+          </label>
+          <label class="import-mode-option mode-replace" tabindex="0">
+            <input type="radio" name="import_mode" value="replace" class="form-check-input mt-0 me-1">
+            <i class="bi bi-arrow-repeat text-danger fs-5"></i>
+            <div>
+              <div class="fw-semibold text-danger">Ganti semua data (TRUNCATE + INSERT)</div>
+              <div class="text-danger" style="font-size:12px;opacity:0.9;">Data lama akan dihapus permanen dan tidak bisa dikembalikan</div>
+            </div>
+          </label>
+        </div>
+
+        <div class="d-flex flex-wrap gap-2">
+          <button type="submit" class="btn btn-primary import-submit-btn" id="submitBtn">
+            <i class="bi bi-box-arrow-in-down me-2"></i>Mulai Import
+          </button>
+          <a href="index.php" class="btn btn-light border import-back-btn"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
+        </div>
+      </form>
+    </div>
+  </div>
+
+    <!-- Konfirmasi sebelum import -->
+    <div class="modal fade" id="importConfirmModal" tabindex="-1" aria-labelledby="importConfirmModalLabel" aria-hidden="true">
+      <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow">
+          <div class="modal-header border-0 pb-0">
+            <h5 class="modal-title fw-600" id="importConfirmModalLabel"><i class="bi bi-shield-check me-2 text-primary"></i>Konfirmasi import</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Tutup"></button>
+          </div>
+          <div class="modal-body pt-2">
+            <p class="mb-2" id="importConfirmMessage" style="font-size:14px;line-height:1.55"></p>
+            <p class="mb-0 text-muted" style="font-size:12.5px" id="importConfirmHint"></p>
+          </div>
+          <div class="modal-footer border-0 pt-0">
+            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal" id="importConfirmCancel">Batalkan</button>
+            <button type="button" class="btn btn-primary" id="importConfirmProceed"><i class="bi bi-upload me-1"></i>Lanjutkan import</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  <div class="card import-history-card">
+    <div class="card-body">
+      <h5 class="import-section-title"><i class="bi bi-clipboard-data text-warning me-2"></i>Riwayat Import</h5>
+      <?php if ($import_history->num_rows == 0): ?>
+        <div class="empty-state">
+          <i class="bi bi-file-earmark-arrow-up"></i>
+          <div class="empty-state-title">Belum ada riwayat import</div>
+          <p class="empty-state-text">Upload file pertama untuk mulai mengisi data transaksi, master penyuluh, kategori, dan produk.</p>
+        </div>
+      <?php else: ?>
+      <div class="table-responsive">
+        <table class="table import-history-table mb-0">
+          <thead>
+            <tr>
+              <th>Waktu</th>
+              <th>Nama File</th>
+              <th>Total</th>
+              <th>Berhasil</th>
+              <th>Gagal</th>
+              <th>Status</th>
+              <th>File</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php while($h=$import_history->fetch_assoc()):
+              $failedRows = (int) $h['failed_rows'];
+              $statusText = $failedRows > 0 ? 'Sebagian' : 'Sukses';
+              $statusClass = $failedRows > 0 ? 'import-status-partial' : 'import-status-success';
+              $archivePath = importArchivePath($h['stored_filename'] ?? null);
+              $fileAvailable = $archivePath !== null;
+              $fileSizeText = formatFileSize(isset($h['file_size']) ? (int) $h['file_size'] : null);
+            ?>
+            <tr>
+              <td><?=h(date('d/m/Y H:i', strtotime($h['imported_at'])))?></td>
+              <td><span class="import-history-file" title="<?=h($h['filename'])?>"><?=h($h['filename'])?></span></td>
+              <td><?=number_format((int) $h['total_rows'], 0, ',', '.')?></td>
+              <td class="text-success"><?=number_format((int) $h['success_rows'], 0, ',', '.')?></td>
+              <td class="<?=$failedRows > 0 ? 'text-danger' : 'text-success'?>"><?=number_format($failedRows, 0, ',', '.')?></td>
+              <td><span class="import-status <?=$statusClass?>"><?=$failedRows > 0 ? '!' : 'OK'?> <?=h($statusText)?></span></td>
+              <td>
+                <?php if ($fileAvailable): ?>
+                  <a class="btn btn-sm btn-outline-primary import-download-btn" href="import.php?download_import=<?=(int) $h['id']?>" title="Download ulang <?=h($h['filename'])?>">
+                    <i class="bi bi-download"></i><span>Download</span>
+                  </a>
+                  <div class="import-file-size mt-1"><?=h($fileSizeText)?></div>
+                <?php else: ?>
+                  <span class="import-file-missing" title="File lama belum tersimpan di arsip">Tidak tersedia</span>
+                <?php endif; ?>
+              </td>
+            </tr>
+            <?php endwhile; ?>
+          </tbody>
+        </table>
+      </div>
+      <?php endif; ?>
+    </div>
+  </div>
+</div>
+
+<?php
+$extraJS = <<<JS
+<script>
+const uploadArea = document.getElementById('uploadArea');
+const fileInput = document.getElementById('fileInput');
+const modeOptions = document.querySelectorAll('.import-mode-option');
+
+uploadArea.addEventListener('click', () => fileInput.click());
+uploadArea.addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+    e.preventDefault();
+    fileInput.click();
+  }
+});
+uploadArea.addEventListener('dragover', e => { e.preventDefault(); uploadArea.classList.add('dragover'); });
+uploadArea.addEventListener('dragleave', () => { uploadArea.classList.remove('dragover'); });
+uploadArea.addEventListener('drop', e => {
+  e.preventDefault();
+  uploadArea.classList.remove('dragover');
+  if(e.dataTransfer.files.length) { fileInput.files = e.dataTransfer.files; showPreview(e.dataTransfer.files[0]); }
+});
+fileInput.addEventListener('change', function() { if(this.files.length) showPreview(this.files[0]); });
+modeOptions.forEach(option => {
+  const input = option.querySelector('input[type="radio"]');
+  const selectOption = () => {
+    modeOptions.forEach(item => item.classList.remove('active'));
+    option.classList.add('active');
+    input.checked = true;
+  };
+  option.addEventListener('click', selectOption);
+  option.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+      e.preventDefault();
+      selectOption();
+    }
+  });
+});
+
+function showPreview(file) {
+  document.getElementById('fileName').textContent = file.name;
+  document.getElementById('fileSize').textContent = (file.size/1024).toFixed(1)+' KB';
+  document.getElementById('filePreview').classList.remove('d-none');
+  document.getElementById('uploadArea').classList.add('d-none');
+}
+function clearFile() {
+  fileInput.value='';
+  document.getElementById('filePreview').classList.add('d-none');
+  document.getElementById('uploadArea').classList.remove('d-none');
+}
+
+let importConfirmed = false;
+const importForm = document.getElementById('importForm');
+const importConfirmModalEl = document.getElementById('importConfirmModal');
+const importConfirmModal = importConfirmModalEl ? new bootstrap.Modal(importConfirmModalEl) : null;
+
+function formatImportDate(isoStr) {
+  if (!isoStr) return '';
+  const d = new Date(isoStr.replace(' ', 'T'));
+  if (isNaN(d.getTime())) return isoStr;
+  return d.toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+function escapeHtml(s) {
+  const d = document.createElement('div');
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+function rowInfoHtml(L) {
+  return 'Terakhir: <strong>' + formatImportDate(L.imported_at) + '</strong> &mdash; Total baris: ' + L.total_rows +
+    ', berhasil: ' + L.success_rows + (L.failed_rows > 0 ? ', gagal: ' + L.failed_rows : '') + '.';
+}
+
+async function sha256HexOfFile(file) {
+  if (!window.crypto || !window.crypto.subtle) {
+    return '';
+  }
+  const buf = await file.arrayBuffer();
+  const hashBuf = await crypto.subtle.digest('SHA-256', buf);
+  const arr = new Uint8Array(hashBuf);
+  let hex = '';
+  for (let i = 0; i < arr.length; i++) {
+    hex += arr[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+const submitBtnDefaultHtml = '<i class="bi bi-box-arrow-in-down me-2"></i>Mulai Import';
+
+importForm.addEventListener('submit', async function(e) {
+  if (importConfirmed) {
+    const btn = document.getElementById('submitBtn');
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Memproses...';
+    btn.disabled = true;
+    return;
+  }
+  e.preventDefault();
+  const file = fileInput.files[0];
+  if (!file) {
+    alert('Pilih file terlebih dahulu.');
+    return;
+  }
+  const importMode = importForm.querySelector('input[name="import_mode"]:checked')?.value || 'append';
+  const btn = document.getElementById('submitBtn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Memeriksa isi file...';
+  let fileHash = '';
+  try {
+    fileHash = await sha256HexOfFile(file);
+  } catch (err) {
+    fileHash = '';
+  }
+  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Membandingkan riwayat...';
+  const fd = new FormData();
+  fd.append('action', 'check_import_filename');
+  fd.append('filename', file.name);
+  fd.append('file_hash', fileHash);
+  let data;
+  try {
+    const res = await fetch('import.php', { method: 'POST', body: fd });
+    const raw = (await res.text()).replace(/^\uFEFF+/, '').trim();
+    data = JSON.parse(raw);
+  } catch (err) {
+    alert('Gagal memeriksa riwayat import. Periksa koneksi lalu coba lagi.');
+    btn.disabled = false;
+    btn.innerHTML = submitBtnDefaultHtml;
+    return;
+  }
+  if (!data.ok) {
+    alert(data.error || 'Tidak dapat memeriksa file.');
+    btn.disabled = false;
+    btn.innerHTML = submitBtnDefaultHtml;
+    return;
+  }
+  btn.disabled = false;
+  btn.innerHTML = submitBtnDefaultHtml;
+  const msgEl = document.getElementById('importConfirmMessage');
+  const hintEl = document.getElementById('importConfirmHint');
+  const nm = data.name_match;
+  const cm = data.content_match;
+  const modeWarning = importMode === 'replace'
+    ? '<div class="alert alert-warning mt-2 mb-0" style="font-size:12.5px"><strong>Mode ganti semua data aktif.</strong> Data lama pada tabel master, target, transaksi, dan riwayat import akan dihapus lalu diganti dengan isi file ini.</div>'
+    : '';
+
+  if (!nm && !cm) {
+    msgEl.innerHTML = 'Berdasarkan nama file dan sidik digital isi (SHA-256), file ini belum tercatat di riwayat import.' + modeWarning;
+    if (!data.content_check_done) {
+      hintEl.innerHTML = '<span class="text-warning"><i class="bi bi-exclamation-triangle me-1"></i>Pemeriksaan isi tidak berjalan (misalnya browser membutuhkan HTTPS/localhost). Yang dibandingkan hanya <strong>nama file</strong>.</span>';
+    } else {
+      hintEl.textContent = 'Anda dapat melanjutkan import atau membatalkan.';
+    }
+    hintEl.classList.remove('d-none');
+  } else if (nm && cm && nm.id === cm.id) {
+    msgEl.innerHTML = '<strong>File ini sudah pernah diimpor</strong> &mdash; nama dan isi sama dengan satu entri di riwayat.' + modeWarning;
+    hintEl.innerHTML = rowInfoHtml(nm);
+    hintEl.classList.remove('d-none');
+  } else {
+    const bullets = [];
+    if (nm) {
+      bullets.push('<strong>Nama file pernah dipakai:</strong> ' + rowInfoHtml(nm));
+    }
+    if (cm) {
+      const sameName = cm.filename === file.name;
+      const ref = sameName ? 'nama file ini' : 'file <span class="text-break fw-600">' + escapeHtml(cm.filename) + '</span>';
+      bullets.push('<strong>Isi file identik</strong> (sidik digital sama) dengan import sebelumnya &mdash; ' + ref + '. ' + rowInfoHtml(cm));
+    }
+    if (!data.content_check_done && !cm) {
+      bullets.push('<span class="text-warning">Sidik digital isi tidak dihitung; entri riwayat lama mungkin belum punya hash isi.</span>');
+    }
+    msgEl.innerHTML = 'Hasil pemeriksaan sebelum import:' + modeWarning;
+    hintEl.innerHTML = '<ul class="mb-0 ps-3" style="font-size:13px;line-height:1.55">' + bullets.map(function(b) { return '<li class="mb-2">' + b + '</li>'; }).join('') + '</ul>';
+    hintEl.classList.remove('d-none');
+  }
+  const oldProceed = document.getElementById('importConfirmProceed');
+  const proceedBtn = oldProceed.cloneNode(true);
+  if (importMode === 'replace') {
+    proceedBtn.className = 'btn btn-danger';
+    proceedBtn.innerHTML = '<i class="bi bi-trash3 me-1"></i>Ya, hapus & ganti data';
+  } else {
+    proceedBtn.className = 'btn btn-primary';
+    proceedBtn.innerHTML = '<i class="bi bi-upload me-1"></i>Lanjutkan import';
+  }
+  oldProceed.parentNode.replaceChild(proceedBtn, oldProceed);
+  proceedBtn.addEventListener('click', function() {
+    importConfirmed = true;
+    importConfirmModal.hide();
+    document.getElementById('submitBtn').innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Memproses...';
+    document.getElementById('submitBtn').disabled = true;
+    importForm.requestSubmit();
+  }, { once: true });
+  importConfirmModal.show();
+});
+
+importConfirmModalEl.addEventListener('hidden.bs.modal', function() {
+  if (!importConfirmed) {
+    const b = document.getElementById('submitBtn');
+    b.disabled = false;
+    b.innerHTML = submitBtnDefaultHtml;
+  }
+});
+
+</script>
+JS;
+require_once 'footer.php';
+?>
+

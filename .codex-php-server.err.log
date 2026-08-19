@@ -1,0 +1,67 @@
+[Mon May 11 19:59:07 2026] PHP 8.3.6 Development Server (http://127.0.0.1:8088) started
+[Mon May 11 19:59:17 2026] 127.0.0.1:62665 Accepted
+[Mon May 11 19:59:17 2026] 127.0.0.1:62665 Closed without sending a request; it was probably just an unused speculative preconnection
+[Mon May 11 19:59:17 2026] 127.0.0.1:62665 Closing
+[Mon May 11 19:59:38 2026] 127.0.0.1:52955 Accepted
+[Mon May 11 19:59:39 2026] 127.0.0.1:52955 [200]: GET /target.php
+[Mon May 11 19:59:39 2026] 127.0.0.1:52955 Closing
+[Mon May 11 19:59:39 2026] 127.0.0.1:61120 Accepted
+[Mon May 11 19:59:39 2026] 127.0.0.1:61120 [200]: GET /assets/app.css
+[Mon May 11 19:59:39 2026] 127.0.0.1:61120 Closing
+[Mon May 11 19:59:39 2026] 127.0.0.1:61415 Accepted
+[Mon May 11 19:59:39 2026] 127.0.0.1:61415 [200]: GET /assets/logo.png
+[Mon May 11 19:59:39 2026] 127.0.0.1:61415 Closing
+[Mon May 11 20:00:13 2026] 127.0.0.1:50552 Accepted
+[Mon May 11 20:00:13 2026] 127.0.0.1:50552 [200]: GET /target.php
+[Mon May 11 20:00:13 2026] 127.0.0.1:50552 Closing
+[Mon May 11 20:00:13 2026] 127.0.0.1:53040 Accepted
+[Mon May 11 20:00:13 2026] 127.0.0.1:53040 [200]: GET /assets/app.css
+[Mon May 11 20:00:13 2026] 127.0.0.1:53040 Closing
+[Mon May 11 20:00:14 2026] 127.0.0.1:61090 Accepted
+[Mon May 11 20:00:14 2026] 127.0.0.1:61090 [200]: GET /assets/logo.png
+[Mon May 11 20:00:14 2026] 127.0.0.1:61090 Closing
+[Mon May 11 20:00:21 2026] 127.0.0.1:49666 Accepted
+[Mon May 11 20:00:21 2026] 127.0.0.1:49666 [200]: GET /import.php
+[Mon May 11 20:00:21 2026] 127.0.0.1:49666 Closing
+[Mon May 11 20:00:21 2026] 127.0.0.1:54370 Accepted
+[Mon May 11 20:00:21 2026] 127.0.0.1:50988 Accepted
+[Mon May 11 20:00:21 2026] 127.0.0.1:54370 [200]: GET /assets/app.css
+[Mon May 11 20:00:21 2026] 127.0.0.1:50988 [200]: GET /assets/logo.png
+[Mon May 11 20:00:21 2026] 127.0.0.1:54370 Closing
+[Mon May 11 20:00:21 2026] 127.0.0.1:50988 Closing
+[Mon May 11 20:04:53 2026] 127.0.0.1:52045 Accepted
+[Mon May 11 20:04:53 2026] 127.0.0.1:52045 [200]: GET /laporan_realisasi_penyuluh.php
+[Mon May 11 20:04:53 2026] 127.0.0.1:52045 Closing
+[Mon May 11 20:04:53 2026] 127.0.0.1:54560 Accepted
+[Mon May 11 20:04:53 2026] 127.0.0.1:54560 [200]: GET /assets/app.css
+[Mon May 11 20:04:53 2026] 127.0.0.1:54560 Closing
+[Mon May 11 20:04:54 2026] 127.0.0.1:53300 Accepted
+[Mon May 11 20:04:54 2026] 127.0.0.1:53300 [200]: GET /assets/logo.png
+[Mon May 11 20:04:54 2026] 127.0.0.1:53300 Closing
+[Mon May 11 20:05:45 2026] 127.0.0.1:59409 Accepted
+[Mon May 11 20:05:45 2026] 127.0.0.1:59409 [200]: GET /laporan_realisasi_penyuluh.php
+[Mon May 11 20:05:45 2026] 127.0.0.1:59409 Closing
+[Mon May 11 20:05:45 2026] 127.0.0.1:50707 Accepted
+[Mon May 11 20:05:45 2026] 127.0.0.1:50707 [200]: GET /assets/app.css
+[Mon May 11 20:05:45 2026] 127.0.0.1:50707 Closing
+[Mon May 11 20:05:45 2026] 127.0.0.1:63311 Accepted
+[Mon May 11 20:05:45 2026] 127.0.0.1:63311 [200]: GET /assets/logo.png
+[Mon May 11 20:05:45 2026] 127.0.0.1:63311 Closing
+[Mon May 11 20:18:04 2026] 127.0.0.1:63989 Accepted
+[Mon May 11 20:18:04 2026] 127.0.0.1:63989 [200]: GET /import.php
+[Mon May 11 20:18:04 2026] 127.0.0.1:63989 Closing
+[Mon May 11 20:18:35 2026] 127.0.0.1:49169 Accepted
+[Mon May 11 20:18:35 2026] 127.0.0.1:49169 [200]: GET /import.php
+[Mon May 11 20:18:35 2026] 127.0.0.1:49169 Closing
+[Mon May 11 20:22:14 2026] 127.0.0.1:65245 Accepted
+[Mon May 11 20:22:14 2026] 127.0.0.1:65245 [200]: GET /laporan_penyuluh.php
+[Mon May 11 20:22:14 2026] 127.0.0.1:65245 Closing
+[Mon May 11 20:22:43 2026] 127.0.0.1:57088 Accepted
+[Mon May 11 20:22:43 2026] 127.0.0.1:57088 [200]: GET /laporan_penyuluh.php
+[Mon May 11 20:22:43 2026] 127.0.0.1:57088 Closing
+[Mon May 11 20:22:44 2026] 127.0.0.1:57091 Accepted
+[Mon May 11 20:22:44 2026] 127.0.0.1:57091 [200]: GET /transaksi.php
+[Mon May 11 20:22:44 2026] 127.0.0.1:57091 Closing
+[Mon May 11 20:24:01 2026] 127.0.0.1:57173 Accepted
+[Mon May 11 20:24:01 2026] 127.0.0.1:57173 [200]: GET /laporan_penyuluh.php
+[Mon May 11 20:24:01 2026] 127.0.0.1:57173 Closing
