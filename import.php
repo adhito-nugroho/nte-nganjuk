@@ -21,6 +21,21 @@ if ($colMimeType && $colMimeType->num_rows === 0) {
     $db->query("ALTER TABLE import_log ADD COLUMN mime_type VARCHAR(120) NULL DEFAULT NULL");
 }
 
+// Log keputusan matching penyuluh per import (additive: tidak menyentuh
+// tabel inti). Ikuti pola defensif yang sama: buat jika belum ada.
+$db->query("CREATE TABLE IF NOT EXISTS penyuluh_match_log (
+    id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    import_log_id INT UNSIGNED NULL DEFAULT NULL COMMENT 'relasi ke import_log.id',
+    raw_name VARCHAR(150) NOT NULL COMMENT 'nama persis seperti di file',
+    matched_penyuluh_id INT NULL DEFAULT NULL COMMENT 'id master yang dipakai',
+    matched_name VARCHAR(150) NULL DEFAULT NULL COMMENT 'nama master saat match',
+    metode VARCHAR(20) NOT NULL DEFAULT 'exact' COMMENT 'exact|normalized|prefix|fuzzy|new',
+    skor DECIMAL(5,2) NULL DEFAULT NULL COMMENT 'skor kemiripan 0-100, NULL jika tdk relevan',
+    created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_match_log_import (import_log_id),
+    INDEX idx_match_log_raw (raw_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+
 define('IMPORT_ARCHIVE_DIR', __DIR__ . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . 'imports');
 if (!is_dir(IMPORT_ARCHIVE_DIR)) {
     @mkdir(IMPORT_ARCHIVE_DIR, 0775, true);
@@ -110,54 +125,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['download_import'])) {
 }
 
 function parseExcelNumber($value) {
-    if (is_numeric($value)) {
-        return (float)$value;
-    }
-
-    $str = trim((string)$value);
-    if ($str === '') {
-        return 0.0;
-    }
-
-    $str = preg_replace('/[^0-9,.\-]/', '', $str);
-    if ($str === '' || $str === '-' || $str === '.' || $str === ',') {
-        return 0.0;
-    }
-
-    $hasComma = strpos($str, ',') !== false;
-    $hasDot = strpos($str, '.') !== false;
-
-    if ($hasComma && $hasDot) {
-        // Gunakan pemisah yang paling kanan sebagai desimal.
-        $lastComma = strrpos($str, ',');
-        $lastDot = strrpos($str, '.');
-        if ($lastDot > $lastComma) {
-            // Format seperti 9,000,000.50
-            $str = str_replace(',', '', $str);
-        } else {
-            // Format seperti 9.000.000,50
-            $str = str_replace('.', '', $str);
-            $str = str_replace(',', '.', $str);
-        }
-    } elseif ($hasDot && !$hasComma) {
-        // Jika hanya titik:
-        // - 900.000 atau 4.500.000 => titik = ribuan
-        // - 2.5 => titik = desimal
-        if (preg_match('/^-?\d{1,3}(\.\d{3})+$/', $str)) {
-            $str = str_replace('.', '', $str);
-        }
-    } elseif ($hasComma && !$hasDot) {
-        // Jika hanya koma:
-        // - 1,250,000 => koma = ribuan
-        // - 2,5 => koma = desimal
-        if (preg_match('/^-?\d{1,3}(,\d{3})+$/', $str)) {
-            $str = str_replace(',', '', $str);
-        } else {
-            $str = str_replace(',', '.', $str);
-        }
-    }
-
-    return is_numeric($str) ? (float)$str : 0.0;
+    // Single source of truth di config.php; tercakup unit test.
+    return parse_localized_number($value);
 }
 
 function detectCsvDelimiter(string $path): string {
@@ -249,7 +218,7 @@ function getOrCreatePenyuluh(mysqli $db, string $nama, int $kabupatenId): array 
     $stmt->execute();
     $res = $stmt->get_result();
     if ($row = $res->fetch_assoc()) {
-        return ['id' => (int) $row['id'], 'status' => 'existing', 'matched' => $row['nama_penyuluh']];
+        return ['id' => (int) $row['id'], 'status' => 'existing', 'matched' => $row['nama_penyuluh'], 'metode' => 'exact', 'skor' => 100.0];
     }
 
     // 2. Cocok ternormalisasi: "WARSONO" -> "Warsono, SP", beda kapital/huruf gelar
@@ -273,7 +242,10 @@ function getOrCreatePenyuluh(mysqli $db, string $nama, int $kabupatenId): array 
                 }
                 $min = min(strlen($normDb), strlen($normFile));
                 if ($min >= 10 && (str_starts_with($normDb, $normFile) || str_starts_with($normFile, $normDb))) {
+                    similar_text($normFile, $normDb, $pctPrefix);
                     $best = $r;
+                    $best['__skor'] = (float) $pctPrefix;
+                    $best['__metode'] = 'prefix';
                     break;
                 }
                 similar_text($normFile, $normDb, $pct);
@@ -283,10 +255,13 @@ function getOrCreatePenyuluh(mysqli $db, string $nama, int $kabupatenId): array 
                 }
             }
             if ($best) {
-                return ['id' => (int) $best['id'], 'status' => 'normalized', 'matched' => $best['nama_penyuluh']];
+                if (($best['__metode'] ?? '') === 'prefix') {
+                    return ['id' => (int) $best['id'], 'status' => 'normalized', 'matched' => $best['nama_penyuluh'], 'metode' => 'prefix', 'skor' => round((float) $best['__skor'], 2)];
+                }
+                return ['id' => (int) $best['id'], 'status' => 'normalized', 'matched' => $best['nama_penyuluh'], 'metode' => 'normalized', 'skor' => 100.0];
             }
             if ($bestScore >= 0.88 && isset($bestFuzzy)) {
-                return ['id' => (int) $bestFuzzy['id'], 'status' => 'normalized', 'matched' => $bestFuzzy['nama_penyuluh']];
+                return ['id' => (int) $bestFuzzy['id'], 'status' => 'normalized', 'matched' => $bestFuzzy['nama_penyuluh'], 'metode' => 'fuzzy', 'skor' => round($bestScore * 100, 2)];
             }
         }
     }
@@ -295,7 +270,7 @@ function getOrCreatePenyuluh(mysqli $db, string $nama, int $kabupatenId): array 
     $stmt = $db->prepare('INSERT INTO penyuluh (nama_penyuluh, kabupaten_id) VALUES (?, ?)');
     $stmt->bind_param('si', $nama, $kabupatenId);
     $stmt->execute();
-    return ['id' => (int) $db->insert_id, 'status' => 'new', 'matched' => $nama];
+    return ['id' => (int) $db->insert_id, 'status' => 'new', 'matched' => $nama, 'metode' => 'new', 'skor' => null];
 }
 
 function getOrCreateKategoriProduk(mysqli $db, string $nama): ?int {
@@ -423,6 +398,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_FILES['file_excel']) || is
         
         $success = 0; $failed = 0; $errors = [];
         $penyuluhBaru = []; $penyuluhDikenali = [];
+        $anomaliRows = []; $matchLog = [];
 
         // Cek apakah PhpSpreadsheet tersedia
         if (class_exists('PhpOffice\PhpSpreadsheet\IOFactory')) {
@@ -455,8 +431,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_FILES['file_excel']) || is
                 // File asli punya 1-2 baris judul di atas header, jadi offset
                 // tidak bisa hardcode array_slice($rows, 1).
                 $headerIndex = findImportHeaderIndex($rows);
+                // Mapping berbasis NAMA header (urutan kolom bebas).
+                // Gagal dengan pesan jelas bila ada kolom wajib yang hilang.
+                $col = map_import_columns($rows[$headerIndex] ?? []);
                 $dataRows = array_slice($rows, $headerIndex + 1);
-                
+
                 $db->begin_transaction();
 
                 if ($importMode === 'replace') {
@@ -466,26 +445,59 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_FILES['file_excel']) || is
                     }
                     $db->query("SET FOREIGN_KEY_CHECKS=1");
                 }
-                
+
+                // Snapshot rata-rata harga satuan historis per (produk, kab)
+                // SEBELUM insert, agar baris file ini tidak mencemari pembanding.
+                $hargaRata = [];
+                $stmtAvg = $db->prepare('SELECT jenis_produk_id, kabupaten_id, AVG(nte_kth / jumlah_penjualan) AS rata FROM data_nte WHERE jumlah_penjualan > 0 GROUP BY jenis_produk_id, kabupaten_id');
+                $stmtAvg->execute();
+                $resAvg = $stmtAvg->get_result();
+                while ($rAvg = $resAvg->fetch_assoc()) {
+                    $hargaRata[$rAvg['jenis_produk_id'] . ':' . $rAvg['kabupaten_id']] = (float) $rAvg['rata'];
+                }
+                $stmtAvg->close();
+
+                $tahunMin = 2020;
+                $tahunMax = (int) date('Y') + 1;
+
                 // Cek/insert penyuluh, kategori, produk sebelum data
                 foreach ($dataRows as $rowNum => $row) {
                     $excelRow = $headerIndex + 2 + $rowNum; // nomor baris aktual di file (1-based)
-                    if (empty($row[11]) || empty($row[4])) continue; // skip jika no penyuluh/tahun
-                    
-                    $provinsi = trim($row[1] ?? '');
-                    $kabupaten = trim($row[2] ?? '');
-                    $nama_kelompok = trim($row[3] ?? '');
-                    $tahun = (int)($row[4] ?? 0);
-                    $bulan = (int)($row[5] ?? 0);
-                    $barang_jasa = trim($row[6] ?? '');
-                    $jenis_produk = trim($row[7] ?? '');
-                    $jumlah = parseExcelNumber($row[8] ?? 0);
-                    $satuan = trim($row[9] ?? '');
-                    $nte_kth = parseExcelNumber($row[10] ?? 0);
-                    $penyuluh = trim($row[11] ?? '');
-                    
-                    if (!$tahun || !$penyuluh) continue;
-                    
+
+                    // Baris kosong total -> lewati diam-diam (tidak dihitung).
+                    $semuaKosong = true;
+                    foreach ($row as $c) {
+                        if (trim((string) $c) !== '') {
+                            $semuaKosong = false;
+                            break;
+                        }
+                    }
+                    if ($semuaKosong) {
+                        continue;
+                    }
+
+                    $provinsi = trim((string) ($row[$col['provinsi']] ?? ''));
+                    $kabupaten = trim((string) ($row[$col['kabupaten']] ?? ''));
+                    $nama_kelompok = trim((string) ($row[$col['nama_kelompok']] ?? ''));
+                    $tahunRaw = trim((string) ($row[$col['tahun']] ?? ''));
+                    $bulanRaw = trim((string) ($row[$col['bulan']] ?? ''));
+                    $barang_jasa = trim((string) ($row[$col['barang_jasa']] ?? ''));
+                    $jenis_produk = trim((string) ($row[$col['jenis_produk']] ?? ''));
+                    $jumlah = parseExcelNumber($row[$col['jumlah']] ?? 0);
+                    $satuan = trim((string) ($row[$col['satuan']] ?? ''));
+                    $nte_kth = parseExcelNumber($row[$col['nte']] ?? 0);
+                    $penyuluh = trim((string) ($row[$col['penyuluh']] ?? ''));
+
+                    // Validasi baris dengan alasan spesifik.
+                    $alasan = validate_import_row($provinsi, $kabupaten, $penyuluh, $tahunRaw, $bulanRaw, $jumlah, $nte_kth, $tahunMin, $tahunMax);
+                    if ($alasan !== null) {
+                        $failed++;
+                        $errors[] = "Baris $excelRow: $alasan.";
+                        continue;
+                    }
+                    $tahun = (int) $tahunRaw;
+                    $bulan = (int) $bulanRaw;
+
                     $prov_id = getOrCreateProvinsi($db, $provinsi);
                     $kab_id = getOrCreateKabupaten($db, $kabupaten, $prov_id);
                     // Sinkron ke master penyuluh: baru ditambah, beda penulisan dikenali.
@@ -496,6 +508,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_FILES['file_excel']) || is
                     } elseif ($penyuluhSync['status'] === 'normalized') {
                         $penyuluhDikenali[$penyuluh] = $penyuluhSync['matched'];
                     }
+                    // Catat keputusan match per nama unik untuk audit (tabel log).
+                    if (!isset($matchLog[$penyuluh])) {
+                        $matchLog[$penyuluh] = [
+                            'matched_id' => $penyuluhSync['id'],
+                            'matched_name' => $penyuluhSync['matched'],
+                            'metode' => $penyuluhSync['metode'],
+                            'skor' => $penyuluhSync['skor'],
+                        ];
+                    }
                     $kat_id = getOrCreateKategoriProduk($db, $barang_jasa);
                     $produk_id = getOrCreateJenisProduk($db, $jenis_produk, $kat_id);
 
@@ -503,8 +524,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_FILES['file_excel']) || is
                     $stmt = $db->prepare("INSERT INTO data_nte (penyuluh_id, kabupaten_id, kategori_id, jenis_produk_id, nama_kelompok, tahun, bulan, jumlah_penjualan, satuan, nte_kth)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
                     $stmt->bind_param('iiiisiidsd', $penyuluh_id, $kab_id, $kat_id, $produk_id, $nama_kelompok, $tahun, $bulan, $jumlah, $satuan, $nte_kth);
-                    if ($stmt->execute()) $success++;
-                    else { $failed++; $errors[] = "Baris ".$excelRow.": ".$stmt->error; }
+                    if ($stmt->execute()) {
+                        $success++;
+                        // Deteksi anomali harga satuan vs historis (produk, kab).
+                        // Tetap diimport, hanya ditandai untuk review manual.
+                        if ($jumlah > 0 && $produk_id && $kab_id) {
+                            $rata = $hargaRata[$produk_id . ':' . $kab_id] ?? null;
+                            if ($rata !== null) {
+                                $deviasi = deviasi_harga($nte_kth / $jumlah, $rata);
+                                if ($deviasi !== null) {
+                                    $anomaliRows[] = [
+                                        'baris' => $excelRow,
+                                        'kelompok' => $nama_kelompok,
+                                        'kabupaten' => $kabupaten,
+                                        'produk' => $jenis_produk !== '' ? $jenis_produk : '-',
+                                        'penyuluh' => $penyuluh,
+                                        'jumlah' => $jumlah,
+                                        'satuan' => $satuan,
+                                        'nte' => $nte_kth,
+                                        'harga' => $nte_kth / $jumlah,
+                                        'rata' => $rata,
+                                        'deviasi' => $deviasi,
+                                    ];
+                                }
+                            }
+                        }
+                    } else { $failed++; $errors[] = "Baris ".$excelRow.": ".$stmt->error; }
                 }
 
                 // Arsip file asli agar bisa diunduh ulang dari riwayat import.
@@ -521,10 +566,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_FILES['file_excel']) || is
                 $stmtLog = $db->prepare('INSERT INTO import_log (filename, file_hash, stored_filename, file_size, mime_type, total_rows, success_rows, failed_rows) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
                 $stmtLog->bind_param('sssisiii', $logName, $fileHash, $storedFilename, $fileSize, $mimeType, $totalRows, $success, $failed);
                 $stmtLog->execute();
+                $importLogId = (int) $db->insert_id;
                 $stmtLog->close();
 
+                // Audit keputusan match penyuluh (satu baris per nama unik di file).
+                if ($matchLog) {
+                    $stmtMatch = $db->prepare('INSERT INTO penyuluh_match_log (import_log_id, raw_name, matched_penyuluh_id, matched_name, metode, skor) VALUES (?, ?, ?, ?, ?, ?)');
+                    $mRaw = '';
+                    $mId = 0;
+                    $mName = '';
+                    $mMet = '';
+                    $mSkor = null;
+                    $stmtMatch->bind_param('isssss', $importLogId, $mRaw, $mId, $mName, $mMet, $mSkor);
+                    foreach ($matchLog as $rawName => $m) {
+                        $mRaw = (string) $rawName;
+                        $mId = (int) $m['matched_id'];
+                        $mName = (string) $m['matched_name'];
+                        $mMet = (string) $m['metode'];
+                        $mSkor = $m['skor'] === null ? null : number_format((float) $m['skor'], 2, '.', '');
+                        $stmtMatch->execute();
+                    }
+                    $stmtMatch->close();
+                }
+
                 $db->commit();
-                
+
                 $modeLabel = $importMode === 'replace' ? 'Mode ganti semua data transaksi' : 'Mode tambah ke data yang ada';
                 $msg = "$modeLabel selesai. <strong>$success baris</strong> berhasil diimport" . ($failed>0 ? ", $failed baris gagal." : ".");
                 $nBaru = count($penyuluhBaru);
@@ -532,7 +598,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_FILES['file_excel']) || is
                 $msg .= "<br>Master penyuluh: <strong>$nBaru nama baru</strong> ditambahkan"
                     . ($nKenal > 0 ? ", $nKenal nama di file dikenali ke master yang ada" : "")
                     . ".";
-                $msgType = $failed > 0 ? 'warning' : 'success';
+                $nAnomali = count($anomaliRows);
+                if ($nAnomali > 0) {
+                    $msg .= "<br><strong>$nAnomali baris</strong> ditandai anomali harga satuan (tetap diimport — perlu dicek manual, lihat rincian di bawah).";
+                }
+                $nNonExact = 0;
+                foreach ($matchLog as $m) {
+                    if (in_array($m['metode'], ['normalized', 'prefix', 'fuzzy'], true)) {
+                        $nNonExact++;
+                    }
+                }
+                if ($nNonExact > 0) {
+                    $msg .= "<br><strong>$nNonExact nama</strong> dicocokkan tidak persis (lihat rincian di bawah untuk spot-check).";
+                }
+                $msgType = ($failed > 0 || $nAnomali > 0) ? 'warning' : 'success';
             } catch (Exception $e) {
                 $db->rollback();
                 $db->query("SET FOREIGN_KEY_CHECKS=1");
@@ -603,6 +682,89 @@ require_once 'header.php';
 </div>
 <?php endif; ?>
 
+<?php
+$showAnomali = $anomaliRows ?? [];
+$showMatch = [];
+foreach (($matchLog ?? []) as $rawName => $m) {
+    if (in_array($m['metode'], ['normalized', 'prefix', 'fuzzy'], true)) {
+        $showMatch[] = ['raw' => $rawName] + $m;
+    }
+}
+?>
+<?php if ($showAnomali): ?>
+  <div class="card mb-4" style="border-color:var(--md-sys-color-error-container);">
+    <div class="card-header d-flex align-items-center gap-2" style="background:var(--md-sys-color-error-container);color:var(--md-sys-color-on-error-container);">
+      <span class="material-symbols-outlined" style="font-size:20px;">warning</span>
+      <span class="fw-semibold" style="font-size:13.5px;">Anomali Harga Satuan — <?=count($showAnomali)?> baris perlu review</span>
+    </div>
+    <div class="card-body p-3" style="font-size:12px;color:var(--md-sys-color-on-surface);">
+      <p class="text-muted mb-2" style="font-size:12px;">Harga satuan (NTE ÷ jumlah) menyimpang &gt;25% dari rata-rata historis kombinasi produk + kabupaten yang sama. Data <strong>tetap diimport</strong> — cek manual ke sumber asli.</p>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-hover mb-0" style="font-size:12.5px;">
+        <thead>
+          <tr>
+            <th style="width:60px;">Baris</th>
+            <th>Kelompok</th>
+            <th>Produk</th>
+            <th>Penyuluh</th>
+            <th style="text-align:right;">Harga Satuan</th>
+            <th style="text-align:right;">Rata-rata Historis</th>
+            <th style="text-align:center;">Deviasi</th>
+          </tr>
+        </thead>
+        <tbody>
+          <?php foreach (array_slice($showAnomali, 0, 30) as $a): ?>
+          <tr>
+            <td class="text-muted tabular-nums"><?=(int) $a['baris']?></td>
+            <td><?=h($a['kelompok'] ?: '-')?> <span class="badge bg-light text-dark border"><?=h($a['kabupaten'])?></span></td>
+            <td><?=h($a['produk'])?></td>
+            <td style="font-size:12px;"><?=h($a['penyuluh'])?></td>
+            <td style="text-align:right;" class="tabular-nums fw-semibold"><?=rupiah((float) $a['harga'])?> <span class="text-muted" style="font-weight:400;">/ <?=h(trim(format_tanpa_pembulatan((float) $a['jumlah'], 2) . ' ' . $a['satuan']))?></span></td>
+            <td style="text-align:right;" class="tabular-nums text-muted"><?=rupiah((float) $a['rata'])?></td>
+            <td style="text-align:center;"><span class="badge badge-warning tabular-nums">+<?=format_tanpa_pembulatan((float) $a['deviasi'], 1)?>%</span></td>
+          </tr>
+          <?php endforeach; ?>
+        </tbody>
+      </table>
+    </div>
+    <?php if (count($showAnomali) > 30): ?>
+    <div class="card-footer"><small class="text-muted">Menampilkan 30 dari <?=count($showAnomali)?> baris.</small></div>
+    <?php endif; ?>
+  </div>
+<?php endif; ?>
+
+<?php if ($showMatch): ?>
+  <div class="card mb-4" style="border-color:var(--md-sys-color-secondary-container);">
+    <div class="card-header d-flex align-items-center gap-2" style="background:var(--md-sys-color-secondary-container);color:var(--md-sys-color-on-secondary-container);">
+      <span class="material-symbols-outlined" style="font-size:20px;">person_search</span>
+      <span class="fw-semibold" style="font-size:13.5px;">Match Penyuluh Tidak Persis — <?=count($showMatch)?> nama (spot-check)</span>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-hover mb-0" style="font-size:12.5px;">
+        <thead>
+          <tr>
+            <th>Nama di File</th>
+            <th>Diassign ke Master</th>
+            <th style="text-align:center;width:110px;">Metode</th>
+            <th style="text-align:right;width:90px;">Skor</th>
+          </tr>
+        </thead>
+        <tbody>
+          <?php foreach ($showMatch as $m): ?>
+          <tr>
+            <td class="fw-semibold"><?=h($m['raw'])?></td>
+            <td><?=h($m['matched_name'])?></td>
+            <td style="text-align:center;"><span class="badge bg-light text-dark border"><?=h($m['metode'])?></span></td>
+            <td style="text-align:right;" class="tabular-nums"><?= $m['skor'] === null ? '&mdash;' : format_tanpa_pembulatan((float) $m['skor'], 1) . '%' ?></td>
+          </tr>
+          <?php endforeach; ?>
+        </tbody>
+      </table>
+    </div>
+  </div>
+<?php endif; ?>
+
   <div class="card import-main-card mb-4">
     <div class="card-body">
       <h5 class="import-section-title"><i class="bi bi-box-arrow-in-down text-primary me-2"></i>Import File Excel / HTML</h5>
@@ -629,6 +791,7 @@ require_once 'header.php';
             <span class="badge bg-light text-dark border">NTE KTH</span>
             <span class="badge bg-light text-dark border">Penyuluh</span>
           </div>
+          <div class="text-muted mt-2" style="font-size:12px;">Urutan kolom boleh berbeda — yang penting <strong>nama header</strong> sesuai daftar di atas. Baris dengan tahun/bulan tak valid atau angka negatif ditolak dengan alasan per baris.</div>
         </div>
       </div>
 

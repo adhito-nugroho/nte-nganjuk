@@ -104,3 +104,107 @@ function persen_tanpa_pembulatan($n, $decimals = 2) {
     return format_tanpa_pembulatan($n, $decimals) . '%';
 }
 
+// ── Import NTE: mapping kolom berbasis NAMA HEADER ───────────────
+// Header dinormalisasi: lowercase, buang satuan dalam kurung
+// ("NTE KTH (Rp.)" -> "ntekth"), buang non-alfanumerik
+// ("Kab/Kota" -> "kabkota", "Barang/Jasa" -> "barangjasa").
+function normalize_import_header($cell): string {
+    $s = strtolower(trim((string) $cell));
+    $s = preg_replace('/\([^)]*\)/', '', $s);
+    return preg_replace('/[^a-z0-9]+/', '', (string) $s);
+}
+
+// Kunci kanonis -> daftar alias header yang diterima.
+function import_expected_columns(): array {
+    return [
+        'provinsi' => ['label' => 'Provinsi', 'alias' => ['provinsi']],
+        'kabupaten' => ['label' => 'Kab/Kota', 'alias' => ['kabkota', 'kabupaten', 'kota', 'kabupatenkota']],
+        'nama_kelompok' => ['label' => 'Nama Kelompok', 'alias' => ['namakelompok', 'kelompok']],
+        'tahun' => ['label' => 'Tahun', 'alias' => ['tahun']],
+        'bulan' => ['label' => 'Bulan', 'alias' => ['bulan']],
+        'barang_jasa' => ['label' => 'Barang/Jasa', 'alias' => ['barangjasa']],
+        'jenis_produk' => ['label' => 'Jenis Produk', 'alias' => ['jenisproduk', 'jeniskomoditas', 'komoditas', 'produk']],
+        'jumlah' => ['label' => 'Jumlah Penjualan', 'alias' => ['jumlahpenjualan', 'jumlah', 'volume']],
+        'satuan' => ['label' => 'Satuan', 'alias' => ['satuan']],
+        'nte' => ['label' => 'NTE KTH (Rp.)', 'alias' => ['ntekth', 'nte']],
+        'penyuluh' => ['label' => 'Penyuluh', 'alias' => ['penyuluh', 'namapenyuluh']],
+    ];
+}
+
+// Validasi satu baris data import. Return NULL bila valid,
+// atau string alasan penolakan (ditampilkan per baris).
+function validate_import_row(string $provinsi, string $kabupaten, string $penyuluh, string $tahunRaw, string $bulanRaw, float $jumlah, float $nte, int $tahunMin, int $tahunMax): ?string {
+    if ($penyuluh === '') {
+        return 'kolom Penyuluh kosong';
+    }
+    if ($provinsi === '' || $kabupaten === '') {
+        return 'Provinsi/Kabupaten kosong';
+    }
+    if (!preg_match('/^\d{4}$/', $tahunRaw) || (int) $tahunRaw < $tahunMin || (int) $tahunRaw > $tahunMax) {
+        return "tahun '$tahunRaw' di luar rentang $tahunMin-$tahunMax";
+    }
+    if (!preg_match('/^\d+$/', $bulanRaw) || (int) $bulanRaw < 1 || (int) $bulanRaw > 12) {
+        return "bulan '$bulanRaw' tidak valid (harus 1-12)";
+    }
+    if ($jumlah < 0) {
+        return 'Jumlah Penjualan negatif';
+    }
+    if ($nte < 0) {
+        return 'NTE KTH negatif';
+    }
+    return null;
+}
+
+// Cek anomali harga satuan vs rata-rata historis.
+// Return deviasi persen bila melebihi ambang, NULL bila normal.
+function deviasi_harga(float $harga, float $rata, float $ambang = 0.25): ?float {
+    if ($rata <= 0) {
+        return null;
+    }
+    $dev = abs($harga - $rata) / $rata;
+    return $dev > $ambang ? $dev * 100 : null;
+}
+// Urutan kolom bebas; kolom yang tidak dikenal diabaikan.
+// Throws RuntimeException bila ada kolom wajib yang hilang/ganda.
+// Petakan baris header -> ['kunci' => indeks_kolom].
+// Urutan kolom bebas; kolom yang tidak dikenal diabaikan.
+// Throws RuntimeException bila ada kolom wajib yang hilang/ganda.
+function map_import_columns(array $headerRow): array {
+    $expected = import_expected_columns();
+    $map = [];
+    $usedBy = [];
+    foreach ($headerRow as $idx => $cell) {
+        $norm = normalize_import_header($cell);
+        if ($norm === '') {
+            continue;
+        }
+        foreach ($expected as $key => $spec) {
+            if (in_array($norm, $spec['alias'], true)) {
+                if (isset($map[$key])) {
+                    throw new RuntimeException(
+                        "Header tidak valid: kolom '{$spec['label']}' terdeteksi 2 kali " .
+                        "(kolom " . ($usedBy[$key] + 1) . " dan " . ($idx + 1) . ")."
+                    );
+                }
+                $map[$key] = $idx;
+                $usedBy[$key] = $idx;
+                break;
+            }
+        }
+    }
+
+    $missing = [];
+    foreach ($expected as $key => $spec) {
+        if (!isset($map[$key])) {
+            $missing[] = $spec['label'];
+        }
+    }
+    if ($missing) {
+        throw new RuntimeException(
+            'Header tidak valid: kolom berikut tidak ditemukan: ' . implode(', ', $missing) .
+            '. Kolom wajib: ' . implode(' | ', array_column($expected, 'label')) . '.'
+        );
+    }
+    return $map;
+}
+
