@@ -160,6 +160,44 @@ function parseExcelNumber($value) {
     return is_numeric($str) ? (float)$str : 0.0;
 }
 
+function detectCsvDelimiter(string $path): string {
+    $handle = @fopen($path, 'r');
+    if (!$handle) {
+        return ';';
+    }
+    $sample = '';
+    for ($i = 0; $i < 3 && ($line = fgets($handle)) !== false; $i++) {
+        $sample .= "\n" . $line;
+    }
+    fclose($handle);
+
+    $candidates = [';' => 0, ',' => 0, "\t" => 0, '|' => 0];
+    foreach ($candidates as $delim => &$count) {
+        $count = substr_count($sample, $delim);
+    }
+    unset($count);
+
+    $best = ';';
+    foreach ($candidates as $delim => $count) {
+        if ($count > $candidates[$best]) {
+            $best = $delim;
+        }
+    }
+    return $best;
+}
+
+function findImportHeaderIndex(array $rows): int {
+    $limit = min(count($rows), 10);
+    for ($i = 0; $i < $limit; $i++) {
+        foreach ($rows[$i] as $cell) {
+            if (is_string($cell) && stripos(trim($cell), 'penyuluh') !== false) {
+                return $i;
+            }
+        }
+    }
+    return 0;
+}
+
 function getOrCreateProvinsi(mysqli $db, string $nama): int {
     $stmt = $db->prepare('SELECT id FROM provinsi WHERE nama_provinsi=? LIMIT 1');
     $stmt->bind_param('s', $nama);
@@ -304,8 +342,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_FILES['file_excel']) || is
         $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
         $importMode = ($_POST['import_mode'] ?? 'append') === 'replace' ? 'replace' : 'append';
 
-        if (!in_array($ext, ['xlsx', 'xls', 'html', 'htm'], true)) {
-            $msg = 'Format file tidak valid. Harap upload file .xls, .xlsx, atau .html';
+        if (!in_array($ext, ['xlsx', 'xls', 'csv', 'html', 'htm'], true)) {
+            $msg = 'Format file tidak valid. Harap upload file .xls, .xlsx, .csv, atau .html';
             $msgType = 'danger';
         } elseif (($file['size'] ?? 0) > 50 * 1024 * 1024) {
             $msg = 'Ukuran file terlalu besar. Maksimal 50 MB.';
@@ -339,13 +377,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_FILES['file_excel']) || is
                 // warning DOMDocument::loadHTML. Redam via libxml internal errors.
                 $prevLibxml = libxml_use_internal_errors(true);
                 try {
-                    $spreadsheet = \PhpOffice\PhpSpreadsheet\IOFactory::load($tmpPath);
+                    if ($ext === 'csv') {
+                        // CSV lokal umumnya memakai pemisah titik-koma.
+                        // Deteksi delimiter dari baris pertama agar koma/tab juga didukung.
+                        $reader = new \PhpOffice\PhpSpreadsheet\Reader\Csv();
+                        $reader->setDelimiter(detectCsvDelimiter($tmpPath));
+                        $reader->setEnclosure('"');
+                        $reader->setSheetIndex(0);
+                        $spreadsheet = $reader->load($tmpPath);
+                    } else {
+                        $spreadsheet = \PhpOffice\PhpSpreadsheet\IOFactory::load($tmpPath);
+                    }
                 } finally {
                     libxml_clear_errors();
                     libxml_use_internal_errors($prevLibxml);
                 }
                 $sheet = $spreadsheet->getActiveSheet();
                 $rows = $sheet->toArray(null, true, true, false);
+
+                // Cari baris header (berisi kolom "Penyuluh") dalam 10 baris pertama.
+                // File asli punya 1-2 baris judul di atas header, jadi offset
+                // tidak bisa hardcode array_slice($rows, 1).
+                $headerIndex = findImportHeaderIndex($rows);
+                $dataRows = array_slice($rows, $headerIndex + 1);
                 
                 $db->begin_transaction();
 
@@ -358,7 +412,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_FILES['file_excel']) || is
                 }
                 
                 // Cek/insert penyuluh, kategori, produk sebelum data
-                foreach (array_slice($rows, 1) as $rowNum => $row) {
+                foreach ($dataRows as $rowNum => $row) {
+                    $excelRow = $headerIndex + 2 + $rowNum; // nomor baris aktual di file (1-based)
                     if (empty($row[11]) || empty($row[4])) continue; // skip jika no penyuluh/tahun
                     
                     $provinsi = trim($row[1] ?? '');
@@ -386,7 +441,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_FILES['file_excel']) || is
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
                     $stmt->bind_param('iiiisiidsd', $penyuluh_id, $kab_id, $kat_id, $produk_id, $nama_kelompok, $tahun, $bulan, $jumlah, $satuan, $nte_kth);
                     if ($stmt->execute()) $success++;
-                    else { $failed++; $errors[] = "Baris ".($rowNum+2).": ".$stmt->error; }
+                    else { $failed++; $errors[] = "Baris ".$excelRow.": ".$stmt->error; }
                 }
 
                 // Arsip file asli agar bisa diunduh ulang dari riwayat import.
@@ -488,7 +543,7 @@ require_once 'header.php';
         <div class="d-flex align-items-center gap-2 mb-2">
           <i class="bi bi-exclamation-triangle-fill text-warning"></i>
           <strong>Format File yang Didukung:</strong>
-          <span class="text-muted" style="font-size:12.5px;">File .xls (HTML format dari aplikasi), .xlsx (Excel), atau .html dengan tabel data NTE.</span>
+          <span class="text-muted" style="font-size:12.5px;">File .xls (HTML format dari aplikasi), .xlsx (Excel), .csv (titik-koma), atau .html dengan tabel data NTE.</span>
         </div>
         <div class="mt-2">
           <div class="fw-semibold text-muted mb-2" style="font-size:12px;">Kolom yang dibutuhkan:</div>
@@ -514,9 +569,9 @@ require_once 'header.php';
         <div class="upload-area import-upload-area mb-3" id="uploadArea" role="button" tabindex="0" aria-label="Pilih file untuk diupload">
           <i class="bi bi-folder-fill import-upload-icon fs-1 text-primary"></i>
           <div class="mt-2 import-upload-title fw-semibold">Klik untuk memilih file atau drag & drop di sini</div>
-          <div class="import-upload-subtitle text-muted" style="font-size:12px;">.xls, .xlsx, .html &bull; Maks 50 MB</div>
+          <div class="import-upload-subtitle text-muted" style="font-size:12px;">.xls, .xlsx, .csv, .html &bull; Maks 50 MB</div>
         </div>
-        <input type="file" name="file_excel" id="fileInput" accept=".xlsx,.xls,.html,.htm" class="d-none">
+        <input type="file" name="file_excel" id="fileInput" accept=".xlsx,.xls,.csv,.html,.htm" class="d-none">
         <div id="filePreview" class="d-none mb-3 import-file-preview p-3 border rounded-3 bg-white">
           <div class="d-flex align-items-center gap-2">
             <i class="bi bi-file-earmark-spreadsheet-fill text-success fs-4"></i>
