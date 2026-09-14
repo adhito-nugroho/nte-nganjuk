@@ -334,7 +334,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_FILES['file_excel']) || is
         if (class_exists('PhpOffice\PhpSpreadsheet\IOFactory')) {
             $savedArchivePath = null;
             try {
-                $spreadsheet = \PhpOffice\PhpSpreadsheet\IOFactory::load($tmpPath);
+                // File .xls dari aplikasi seringkali HTML ala Excel (frameset,
+                // tag khusus, entity aneh) -> Html Reader memicu puluhan
+                // warning DOMDocument::loadHTML. Redam via libxml internal errors.
+                $prevLibxml = libxml_use_internal_errors(true);
+                try {
+                    $spreadsheet = \PhpOffice\PhpSpreadsheet\IOFactory::load($tmpPath);
+                } finally {
+                    libxml_clear_errors();
+                    libxml_use_internal_errors($prevLibxml);
+                }
                 $sheet = $spreadsheet->getActiveSheet();
                 $rows = $sheet->toArray(null, true, true, false);
                 

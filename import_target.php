@@ -190,7 +190,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['file_target'])) {
             $msgType = 'danger';
         } else {
             try {
-                $spreadsheet = \PhpOffice\PhpSpreadsheet\IOFactory::load($tmpPath);
+                $prevLibxml = libxml_use_internal_errors(true);
+                try {
+                    $spreadsheet = \PhpOffice\PhpSpreadsheet\IOFactory::load($tmpPath);
+                } finally {
+                    libxml_clear_errors();
+                    libxml_use_internal_errors($prevLibxml);
+                }
                 $sheet = $spreadsheet->getActiveSheet();
                 $rows = $sheet->toArray(null, true, true, false);
 
