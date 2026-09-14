@@ -64,18 +64,6 @@ $appLogoOk = is_file($appLogoPath);
       <span class="material-symbols-outlined">dashboard</span>
       <span>Dashboard</span>
     </a>
-    <a href="import.php" class="nav-link <?= (basename($_SERVER['PHP_SELF'])=='import.php')?'active':'' ?>">
-      <span class="material-symbols-outlined">upload_file</span>
-      <span>Import Data</span>
-    </a>
-    <a href="target.php" class="nav-link <?= (basename($_SERVER['PHP_SELF'])=='target.php')?'active':'' ?>">
-      <span class="material-symbols-outlined">ads_click</span>
-      <span>Input Target NTE</span>
-    </a>
-    <a href="import_target.php" class="nav-link <?= (basename($_SERVER['PHP_SELF'])=='import_target.php')?'active':'' ?>">
-      <span class="material-symbols-outlined">table_view</span>
-      <span>Import Target</span>
-    </a>
 
     <div class="nav-section-label mt-2">Laporan</div>
     <a href="laporan_penyuluh.php" class="nav-link <?= (basename($_SERVER['PHP_SELF'])=='laporan_penyuluh.php')?'active':'' ?>">
@@ -90,12 +78,28 @@ $appLogoOk = is_file($appLogoPath);
       <span class="material-symbols-outlined">person_celebrate</span>
       <span>Realisasi per Penyuluh</span>
     </a>
+    <a href="laporan_bulanan.php" class="nav-link <?= (basename($_SERVER['PHP_SELF'])=='laporan_bulanan.php')?'active':'' ?>">
+      <span class="material-symbols-outlined">calendar_month</span>
+      <span>Capaian per Bulan</span>
+    </a>
     <a href="transaksi.php" class="nav-link <?= (basename($_SERVER['PHP_SELF'])=='transaksi.php')?'active':'' ?>">
       <span class="material-symbols-outlined">receipt_long</span>
       <span>Detail Transaksi</span>
     </a>
 
     <div class="nav-section-label mt-2">Master Data</div>
+    <a href="import.php" class="nav-link <?= (basename($_SERVER['PHP_SELF'])=='import.php')?'active':'' ?>">
+      <span class="material-symbols-outlined">upload_file</span>
+      <span>Import Data</span>
+    </a>
+    <a href="target.php" class="nav-link <?= (basename($_SERVER['PHP_SELF'])=='target.php')?'active':'' ?>">
+      <span class="material-symbols-outlined">ads_click</span>
+      <span>Input Target NTE</span>
+    </a>
+    <a href="import_target.php" class="nav-link <?= (basename($_SERVER['PHP_SELF'])=='import_target.php')?'active':'' ?>">
+      <span class="material-symbols-outlined">table_view</span>
+      <span>Import Target</span>
+    </a>
     <a href="master_penyuluh.php" class="nav-link <?= (basename($_SERVER['PHP_SELF'])=='master_penyuluh.php')?'active':'' ?>">
       <span class="material-symbols-outlined">badge</span>
       <span>Master Penyuluh</span>

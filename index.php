@@ -87,6 +87,22 @@ $target_linear_label = $target_linear_pct > 0
     ? 'Target linear ' . $BN[$bulan_akhir] . ': ' . number_format($target_linear_pct, 1, ',', '.') . '% — ' . $prog_label
     : $prog_label;
 
+// ── Capaian per bulan (untuk seksi dashboard + link laporan) ───
+$target_bulanan_db = $total_target > 0 ? $total_target / 12 : 0;
+$db_kum = 0.0;
+$db_bulanan = [];
+for ($bi = 1; $bi <= 12; $bi++) {
+    $rBulan = $nte_bulan[$bi] ?? 0;
+    $db_kum += $rBulan;
+    $kumT = $target_bulanan_db * $bi;
+    $db_bulanan[] = [
+        'bulan' => $bi,
+        'realisasi' => $rBulan,
+        'kum_target' => $kumT,
+        'kum_realisasi' => $db_kum,
+        'pct' => $kumT > 0 ? $db_kum / $kumT * 100 : null,
+    ];
+}
 // ── NTE per kabupaten ─────────────────────────────────────────
 $kab_rows = $db->query("SELECT k.nama_kabupaten, SUM(d.nte_kth) as t FROM data_nte d JOIN kabupaten k ON d.kabupaten_id=k.id WHERE d.tahun=$tahun_filter GROUP BY k.id ORDER BY t DESC")->fetch_all(MYSQLI_ASSOC);
 $kab_total = array_sum(array_column($kab_rows, 't'));
@@ -311,6 +327,59 @@ require_once 'header.php';
       </div>
     </div>
 
+  </section>
+
+  <!-- ③b Capaian per Bulan -->
+  <section>
+    <div class="card" style="overflow:hidden;">
+      <div class="ch-hd">
+        <div class="ch-hd-title">
+          <span class="material-symbols-outlined" style="color:var(--md-sys-color-tertiary);">calendar_month</span>
+          Capaian per Bulan (<?=$tahun_filter?>)
+        </div>
+        <a href="laporan_bulanan.php?tahun=<?=$tahun_filter?>" style="font-size:12px;font-weight:600;color:var(--md-sys-color-primary);text-decoration:none;">Lihat detail →</a>
+      </div>
+      <div style="overflow-x:auto;">
+        <table class="table mb-0" style="font-size:12.5px;">
+          <thead>
+            <tr>
+              <th style="width:90px;">Bulan</th>
+              <th style="text-align:right;">Realisasi</th>
+              <th style="text-align:right;">Kum. Realisasi</th>
+              <th style="text-align:right;">Kum. Target</th>
+              <th style="min-width:170px;">Capaian Kum.</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach($db_bulanan as $br):
+              $pct_b = $br['pct'];
+              $future = $br['bulan'] > $bulan_akhir;
+              $bc_b = $pct_b===null?'':($pct_b>=100?'badge-success':($pct_b>=75?'badge-primary':($pct_b>=50?'badge-warning':'badge-danger')));
+              $bar_c = $pct_b===null?'var(--md-sys-color-outline)':($pct_b>=100?'var(--md-sys-color-tertiary)':($pct_b>=75?'var(--md-sys-color-primary)':($pct_b>=50?'var(--md-sys-color-secondary)':'var(--md-sys-color-error)')));
+            ?>
+            <tr style="<?=$future?'opacity:.55;':''?>">
+              <td><span style="font-weight:600;"><?=$BL[$br['bulan']]?></span><?=$future?' <span class="badge" style="background:var(--md-sys-color-surface-container-high);color:var(--md-sys-color-on-surface-variant);font-size:10px;">belum berjalan</span>':''?></td>
+              <td style="text-align:right;" class="tabular-nums"><?=rupiah($br['realisasi'])?></td>
+              <td style="text-align:right;" class="tabular-nums text-muted"><?=rupiah($br['kum_realisasi'])?></td>
+              <td style="text-align:right;" class="tabular-nums text-muted"><?=$total_target>0?rupiah($br['kum_target']):'—'?></td>
+              <td>
+                <?php if($pct_b!==null && !$future): ?>
+                  <div class="d-flex align-items-center gap-2">
+                    <div class="prog-track" style="flex:1;margin-top:0;"><div class="prog-fill" style="width:<?=min($pct_b,100)?>%;background:<?=$bar_c?>;"></div></div>
+                    <span class="badge <?=$bc_b?> tabular-nums"><?=persen_tanpa_pembulatan($pct_b,1)?></span>
+                  </div>
+                <?php elseif($pct_b!==null): ?>
+                  <span class="tabular-nums text-muted" style="font-size:12px;"><?=persen_tanpa_pembulatan($pct_b,1)?></span>
+                <?php else: ?>
+                  <span style="color:var(--md-sys-color-outline);">—</span>
+                <?php endif; ?>
+              </td>
+            </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      </div>
+    </div>
   </section>
 
   <!-- ④ Top 10 Penyuluh -->
