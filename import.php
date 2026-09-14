@@ -27,15 +27,11 @@ if (!is_dir(IMPORT_ARCHIVE_DIR)) {
 }
 
 $msg = ''; $msgType = ''; $errors = [];
+// Mode "ganti": hanya data transaksi (data_nte) yang dihapus & diganti.
+// Master (provinsi, kabupaten, penyuluh, kategori, produk), target_nte,
+// dan riwayat import_log tetap dipertahankan.
 $tablesToReplace = [
     'data_nte',
-    'target_nte',
-    'import_log',
-    'jenis_produk',
-    'kategori_produk',
-    'penyuluh',
-    'kabupaten',
-    'provinsi'
 ];
 
 function importArchivePath(?string $storedFilename): ?string {
@@ -402,7 +398,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_FILES['file_excel']) || is
 
                 $db->commit();
                 
-                $modeLabel = $importMode === 'replace' ? 'Mode ganti semua data' : 'Mode tambah ke data yang ada';
+                $modeLabel = $importMode === 'replace' ? 'Mode ganti semua data transaksi' : 'Mode tambah ke data yang ada';
                 $msg = "$modeLabel selesai. <strong>$success baris</strong> berhasil diimport" . ($failed>0 ? ", $failed baris gagal." : ".");
                 $msgType = $failed > 0 ? 'warning' : 'success';
             } catch (Exception $e) {
@@ -537,8 +533,8 @@ require_once 'header.php';
             <input type="radio" name="import_mode" value="replace" class="form-check-input mt-0 me-1">
             <i class="bi bi-arrow-repeat text-danger fs-5"></i>
             <div>
-              <div class="fw-semibold text-danger">Ganti semua data (TRUNCATE + INSERT)</div>
-              <div class="text-danger" style="font-size:12px;opacity:0.9;">Data lama akan dihapus permanen dan tidak bisa dikembalikan</div>
+              <div class="fw-semibold text-danger">Ganti semua data transaksi</div>
+              <div class="text-danger" style="font-size:12px;opacity:0.9;">Hanya data transaksi dihapus & diganti. Master dan target tetap.</div>
             </div>
           </label>
         </div>
@@ -773,7 +769,7 @@ importForm.addEventListener('submit', async function(e) {
   const nm = data.name_match;
   const cm = data.content_match;
   const modeWarning = importMode === 'replace'
-    ? '<div class="alert alert-warning mt-2 mb-0" style="font-size:12.5px"><strong>Mode ganti semua data aktif.</strong> Data lama pada tabel master, target, transaksi, dan riwayat import akan dihapus lalu diganti dengan isi file ini.</div>'
+    ? '<div class="alert alert-warning mt-2 mb-0" style="font-size:12.5px"><strong>Mode ganti data transaksi aktif.</strong> Hanya data transaksi yang dihapus lalu diganti dengan isi file ini. Master penyuluh/produk dan target tetap.</div>'
     : '';
 
   if (!nm && !cm) {
@@ -809,7 +805,7 @@ importForm.addEventListener('submit', async function(e) {
   const proceedBtn = oldProceed.cloneNode(true);
   if (importMode === 'replace') {
     proceedBtn.className = 'btn btn-danger';
-    proceedBtn.innerHTML = '<i class="bi bi-trash3 me-1"></i>Ya, hapus & ganti data';
+    proceedBtn.innerHTML = '<i class="bi bi-trash3 me-1"></i>Ya, ganti data transaksi';
   } else {
     proceedBtn.className = 'btn btn-primary';
     proceedBtn.innerHTML = '<i class="bi bi-upload me-1"></i>Lanjutkan import';
