@@ -108,10 +108,16 @@ require_once 'header.php';
     <h2 class="page-title" style="font-size:20px;margin-bottom:2px;">Master Data Penyuluh</h2>
     <p class="text-muted mb-0" style="font-size:12.5px;">Kelola data penyuluh kehutanan, penugasan wilayah kabupaten, dan status keaktifan.</p>
   </div>
-  <button class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalTambah">
-    <span class="material-symbols-outlined" style="font-size:18px;">person_add</span>
-    Tambah Penyuluh
-  </button>
+  <div class="d-flex gap-2">
+    <a href="merge_penyuluh.php" class="btn btn-outline-warning btn-sm">
+      <span class="material-symbols-outlined" style="font-size:18px;">merge</span>
+      Gabung Duplikat
+    </a>
+    <button class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalTambah">
+      <span class="material-symbols-outlined" style="font-size:18px;">person_add</span>
+      Tambah Penyuluh
+    </button>
+  </div>
 </div>
 
 <?php if ($msg): ?>

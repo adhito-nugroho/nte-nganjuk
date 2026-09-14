@@ -100,6 +100,10 @@ $appLogoOk = is_file($appLogoPath);
       <span class="material-symbols-outlined">badge</span>
       <span>Master Penyuluh</span>
     </a>
+    <a href="merge_penyuluh.php" class="nav-link <?= (basename($_SERVER['PHP_SELF'])=='merge_penyuluh.php')?'active':'' ?>">
+      <span class="material-symbols-outlined">merge</span>
+      <span>Gabung Duplikat</span>
+    </a>
   </div>
 
   <div class="sidebar-footer">
