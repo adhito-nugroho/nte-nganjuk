@@ -228,19 +228,74 @@ function getOrCreateKabupaten(mysqli $db, string $nama, int $provinsiId): int {
     return (int) $db->insert_id;
 }
 
-function getOrCreatePenyuluh(mysqli $db, string $nama, int $kabupatenId): int {
-    $stmt = $db->prepare('SELECT id FROM penyuluh WHERE nama_penyuluh=? LIMIT 1');
+function normalizeNamaPenyuluh(string $nama): string {
+    $nama = strtolower($nama);
+    $nama = preg_replace('/[^a-z0-9]+/', ' ', $nama);
+    // Buang gelar & singkatan umum agar "WARSONO" == "Warsono, SP".
+    $gelar = ['s', 'sp', 'hut', 'h', 'sst', 'sstt', 'sh', 'mm', 'mma', 'ma', 'msi', 'mhum', 'mp', 'se', 'st', 'si', 'dr', 'dra', 'ir', 'drs', 'prof'];
+    $kata = array_filter(
+        explode(' ', trim((string) $nama)),
+        static function ($w) use ($gelar): bool {
+            return $w !== '' && strlen($w) > 1 && !in_array($w, $gelar, true);
+        }
+    );
+    return implode('', $kata);
+}
+
+function getOrCreatePenyuluh(mysqli $db, string $nama, int $kabupatenId): array {
+    // 1. Cocok persis (kolasi DB umumnya case-insensitive).
+    $stmt = $db->prepare('SELECT id, nama_penyuluh FROM penyuluh WHERE nama_penyuluh=? LIMIT 1');
     $stmt->bind_param('s', $nama);
     $stmt->execute();
     $res = $stmt->get_result();
     if ($row = $res->fetch_assoc()) {
-        return (int) $row['id'];
+        return ['id' => (int) $row['id'], 'status' => 'existing', 'matched' => $row['nama_penyuluh']];
     }
 
+    // 2. Cocok ternormalisasi: "WARSONO" -> "Warsono, SP", beda kapital/huruf gelar
+    //    tidak lagi membuat duplikat di master. Aturan prefix menangani
+    //    singkatan ("Neny Yulicha N.R." vs "NENY YULICHA NUR RAHMAWATI"),
+    //    aturan kemiripan (typo 1-2 huruf, mis. "SUNARJI" vs "Sunarjo").
+    $normFile = normalizeNamaPenyuluh($nama);
+    if ($normFile !== '') {
+        $all = $db->query('SELECT id, nama_penyuluh FROM penyuluh');
+        if ($all) {
+            $best = null;
+            $bestScore = 0.0;
+            while ($r = $all->fetch_assoc()) {
+                $normDb = normalizeNamaPenyuluh((string) $r['nama_penyuluh']);
+                if ($normDb === '' || $normDb === $normFile) {
+                    if ($normDb === $normFile) {
+                        $best = $r;
+                        break;
+                    }
+                    continue;
+                }
+                $min = min(strlen($normDb), strlen($normFile));
+                if ($min >= 10 && (str_starts_with($normDb, $normFile) || str_starts_with($normFile, $normDb))) {
+                    $best = $r;
+                    break;
+                }
+                similar_text($normFile, $normDb, $pct);
+                if ($pct / 100 > $bestScore) {
+                    $bestScore = $pct / 100;
+                    $bestFuzzy = $r;
+                }
+            }
+            if ($best) {
+                return ['id' => (int) $best['id'], 'status' => 'normalized', 'matched' => $best['nama_penyuluh']];
+            }
+            if ($bestScore >= 0.88 && isset($bestFuzzy)) {
+                return ['id' => (int) $bestFuzzy['id'], 'status' => 'normalized', 'matched' => $bestFuzzy['nama_penyuluh']];
+            }
+        }
+    }
+
+    // 3. Benar-benar baru -> tambah ke master penyuluh.
     $stmt = $db->prepare('INSERT INTO penyuluh (nama_penyuluh, kabupaten_id) VALUES (?, ?)');
     $stmt->bind_param('si', $nama, $kabupatenId);
     $stmt->execute();
-    return (int) $db->insert_id;
+    return ['id' => (int) $db->insert_id, 'status' => 'new', 'matched' => $nama];
 }
 
 function getOrCreateKategoriProduk(mysqli $db, string $nama): ?int {
@@ -367,6 +422,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_FILES['file_excel']) || is
         // Kita pakai pendekatan: baca file dengan PhpSpreadsheet jika ada, atau fallback
         
         $success = 0; $failed = 0; $errors = [];
+        $penyuluhBaru = []; $penyuluhDikenali = [];
 
         // Cek apakah PhpSpreadsheet tersedia
         if (class_exists('PhpOffice\PhpSpreadsheet\IOFactory')) {
@@ -432,7 +488,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_FILES['file_excel']) || is
                     
                     $prov_id = getOrCreateProvinsi($db, $provinsi);
                     $kab_id = getOrCreateKabupaten($db, $kabupaten, $prov_id);
-                    $penyuluh_id = getOrCreatePenyuluh($db, $penyuluh, $kab_id);
+                    // Sinkron ke master penyuluh: baru ditambah, beda penulisan dikenali.
+                    $penyuluhSync = getOrCreatePenyuluh($db, $penyuluh, $kab_id);
+                    $penyuluh_id = $penyuluhSync['id'];
+                    if ($penyuluhSync['status'] === 'new') {
+                        $penyuluhBaru[$penyuluh] = true;
+                    } elseif ($penyuluhSync['status'] === 'normalized') {
+                        $penyuluhDikenali[$penyuluh] = $penyuluhSync['matched'];
+                    }
                     $kat_id = getOrCreateKategoriProduk($db, $barang_jasa);
                     $produk_id = getOrCreateJenisProduk($db, $jenis_produk, $kat_id);
 
@@ -464,6 +527,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_FILES['file_excel']) || is
                 
                 $modeLabel = $importMode === 'replace' ? 'Mode ganti semua data transaksi' : 'Mode tambah ke data yang ada';
                 $msg = "$modeLabel selesai. <strong>$success baris</strong> berhasil diimport" . ($failed>0 ? ", $failed baris gagal." : ".");
+                $nBaru = count($penyuluhBaru);
+                $nKenal = count($penyuluhDikenali);
+                $msg .= "<br>Master penyuluh: <strong>$nBaru nama baru</strong> ditambahkan"
+                    . ($nKenal > 0 ? ", $nKenal nama di file dikenali ke master yang ada" : "")
+                    . ".";
                 $msgType = $failed > 0 ? 'warning' : 'success';
             } catch (Exception $e) {
                 $db->rollback();
