@@ -67,40 +67,22 @@ $trx_sd_bulan   = (int)   $db->query("SELECT COUNT(*) FROM data_nte WHERE tahun=
 // ── Sisa target (Target Tahunan − Realisasi Kumulatif) ───────
 $sisa_target = $total_target - $nte_sd_bulan;
 
-// ── Indikator progress: capaian vs target linear (bulan/12) ──
-$target_linear_pct = $bulan_akhir > 0 ? $bulan_akhir / 12 * 100 : 0;
-$ratio_linear      = $target_linear_pct > 0 ? $pct_realisasi / $target_linear_pct * 100 : 0;
-if ($target_linear_pct <= 0) {
-    $prog_class = 'err'; $prog_color = 'var(--md-sys-color-error)';
-    $prog_label = 'Belum masuk periode berjalan';
-} elseif ($ratio_linear >= 100) {
-    $prog_class = 'ter'; $prog_color = 'var(--md-sys-color-tertiary)';
-    $prog_label = 'capaian sesuai/melebihi target';
-} elseif ($ratio_linear >= 80) {
-    $prog_class = 'sec'; $prog_color = 'var(--md-sys-color-secondary)';
-    $prog_label = 'capaian mendekati target';
-} else {
-    $prog_class = 'err'; $prog_color = 'var(--md-sys-color-error)';
-    $prog_label = 'capaian di bawah target';
+// ── Capaian per bulan (realisasi + kumulatif; tanpa target linear) ───
+$trx_bulan = [];
+$res = $db->query("SELECT bulan, COUNT(*) AS c FROM data_nte WHERE tahun=$tahun_filter GROUP BY bulan");
+while ($r = $res->fetch_assoc()) {
+    $trx_bulan[(int) $r['bulan']] = (int) $r['c'];
 }
-$target_linear_label = $target_linear_pct > 0
-    ? 'Target linear ' . $BN[$bulan_akhir] . ': ' . number_format($target_linear_pct, 1, ',', '.') . '% — ' . $prog_label
-    : $prog_label;
-
-// ── Capaian per bulan (untuk seksi dashboard + link laporan) ───
-$target_bulanan_db = $total_target > 0 ? $total_target / 12 : 0;
 $db_kum = 0.0;
 $db_bulanan = [];
 for ($bi = 1; $bi <= 12; $bi++) {
     $rBulan = $nte_bulan[$bi] ?? 0;
     $db_kum += $rBulan;
-    $kumT = $target_bulanan_db * $bi;
     $db_bulanan[] = [
         'bulan' => $bi,
         'realisasi' => $rBulan,
-        'kum_target' => $kumT,
+        'trx' => $trx_bulan[$bi] ?? 0,
         'kum_realisasi' => $db_kum,
-        'pct' => $kumT > 0 ? $db_kum / $kumT * 100 : null,
     ];
 }
 // ── NTE per kabupaten ─────────────────────────────────────────
@@ -262,10 +244,10 @@ require_once 'header.php';
         <div class="stat-val tabular-nums"><?=rupiah($total_target)?></div>
         <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;font-size:11.5px;">
           <span style="color:var(--md-sys-color-on-surface-variant);">Capaian tahun</span>
-          <span style="font-weight:700;font-family:var(--font-mono);color:<?=$prog_color?>;"><?=persen_tanpa_pembulatan($pct_realisasi,1)?></span>
+          <span style="font-weight:700;font-family:var(--font-mono);color:var(--md-sys-color-secondary);"><?=persen_tanpa_pembulatan($pct_realisasi,1)?></span>
         </div>
-        <div class="prog-track"><div class="prog-fill <?=$prog_class?>" style="width:<?=min($pct_realisasi,100)?>%"></div></div>
-        <div style="font-size:11px;color:<?=$prog_color?>;margin-top:6px;line-height:1.35;"><?=h($target_linear_label)?></div>
+        <div class="prog-track"><div class="prog-fill sec" style="width:<?=min($pct_realisasi,100)?>%"></div></div>
+        <div style="font-size:11px;color:var(--md-sys-color-on-surface-variant);margin-top:6px;line-height:1.35;">Realisasi ÷ target tahunan (target musiman, tidak dibagi per bulan)</div>
       </div>
     </div>
 
@@ -344,36 +326,20 @@ require_once 'header.php';
           <thead>
             <tr>
               <th style="width:90px;">Bulan</th>
+              <th style="text-align:right;">Transaksi</th>
               <th style="text-align:right;">Realisasi</th>
-              <th style="text-align:right;">Kum. Realisasi</th>
-              <th style="text-align:right;">Kum. Target</th>
-              <th style="min-width:170px;">Capaian Kum.</th>
+              <th style="text-align:right;">Kumulatif</th>
             </tr>
           </thead>
           <tbody>
             <?php foreach($db_bulanan as $br):
-              $pct_b = $br['pct'];
               $future = $br['bulan'] > $bulan_akhir;
-              $bc_b = $pct_b===null?'':($pct_b>=100?'badge-success':($pct_b>=75?'badge-primary':($pct_b>=50?'badge-warning':'badge-danger')));
-              $bar_c = $pct_b===null?'var(--md-sys-color-outline)':($pct_b>=100?'var(--md-sys-color-tertiary)':($pct_b>=75?'var(--md-sys-color-primary)':($pct_b>=50?'var(--md-sys-color-secondary)':'var(--md-sys-color-error)')));
             ?>
             <tr style="<?=$future?'opacity:.55;':''?>">
               <td><span style="font-weight:600;"><?=$BL[$br['bulan']]?></span><?=$future?' <span class="badge" style="background:var(--md-sys-color-surface-container-high);color:var(--md-sys-color-on-surface-variant);font-size:10px;">belum berjalan</span>':''?></td>
+              <td style="text-align:right;" class="tabular-nums text-muted"><?=number_format($br['trx'], 0, ',', '.')?></td>
               <td style="text-align:right;" class="tabular-nums"><?=rupiah($br['realisasi'])?></td>
               <td style="text-align:right;" class="tabular-nums text-muted"><?=rupiah($br['kum_realisasi'])?></td>
-              <td style="text-align:right;" class="tabular-nums text-muted"><?=$total_target>0?rupiah($br['kum_target']):'—'?></td>
-              <td>
-                <?php if($pct_b!==null && !$future): ?>
-                  <div class="d-flex align-items-center gap-2">
-                    <div class="prog-track" style="flex:1;margin-top:0;"><div class="prog-fill" style="width:<?=min($pct_b,100)?>%;background:<?=$bar_c?>;"></div></div>
-                    <span class="badge <?=$bc_b?> tabular-nums"><?=persen_tanpa_pembulatan($pct_b,1)?></span>
-                  </div>
-                <?php elseif($pct_b!==null): ?>
-                  <span class="tabular-nums text-muted" style="font-size:12px;"><?=persen_tanpa_pembulatan($pct_b,1)?></span>
-                <?php else: ?>
-                  <span style="color:var(--md-sys-color-outline);">—</span>
-                <?php endif; ?>
-              </td>
             </tr>
             <?php endforeach; ?>
           </tbody>

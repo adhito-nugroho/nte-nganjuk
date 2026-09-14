@@ -34,15 +34,15 @@ if ($bulan_q) {
 }
 
 // Target tahunan (difilter kabupaten via penyuluh)
+// Target tahunan (angka tahunan utuh; TIDAK dibagi per bulan karena musiman)
 $total_target = (float) $db->query("
   SELECT COALESCE(SUM(t.target_nte), 0)
   FROM target_nte t
   JOIN penyuluh p ON t.penyuluh_id = p.id
   WHERE t.tahun=$tahun_filter $kab_where_t
 ")->fetch_row()[0];
-$target_bulanan = $total_target > 0 ? $total_target / 12 : 0;
 
-// Susun 12 baris bulan + kumulatif
+// Susun 12 baris bulan + kumulatif realisasi
 $BN = ['','Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
 $rows = [];
 $kumulatif = 0.0;
@@ -53,17 +53,12 @@ for ($b = 1; $b <= 12; $b++) {
     $a = $bulan_agg[$b] ?? ['jml_transaksi' => 0, 'realisasi' => 0.0, 'volume' => 0.0];
     $real = (float) $a['realisasi'];
     $kumulatif += $real;
-    $kum_target = $target_bulanan * $b;
-    $pct = $kum_target > 0 ? $kumulatif / $kum_target * 100 : null;
     $rows[] = [
         'bulan' => $b,
         'trx' => (int) $a['jml_transaksi'],
         'realisasi' => $real,
         'volume' => (float) $a['volume'],
-        'target_bln' => $target_bulanan,
         'kum_realisasi' => $kumulatif,
-        'kum_target' => $kum_target,
-        'pct' => $pct,
     ];
     $grand_realisasi += $real;
     $grand_trx += (int) $a['jml_transaksi'];
@@ -75,7 +70,6 @@ $pct_tahun = $total_target > 0 ? $grand_realisasi / $total_target * 100 : null;
 
 $chart_real = json_encode(array_map(fn($r) => $r['realisasi'], $rows));
 $chart_kum_real = json_encode(array_map(fn($r) => $r['kum_realisasi'], $rows));
-$chart_kum_target = json_encode(array_map(fn($r) => $r['kum_target'], $rows));
 
 require_once 'header.php';
 ?>
@@ -83,7 +77,7 @@ require_once 'header.php';
 <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
   <div>
     <h2 class="page-title" style="font-size:20px;margin-bottom:2px;">Capaian Realisasi per Bulan</h2>
-    <p class="text-muted mb-0" style="font-size:12.5px;">Realisasi bulanan vs target linear (target tahunan &divide; 12) &mdash; <?=$tahun_filter?><?=$kab_filter ? ' &bull; ' . h($db->query("SELECT nama_kabupaten FROM kabupaten WHERE id=$kab_filter")->fetch_row()[0] ?? '') : ''?></p>
+    <p class="text-muted mb-0" style="font-size:12.5px;">Realisasi dan kumulatif bulanan &mdash; <?=$tahun_filter?><?=$kab_filter ? ' &bull; ' . h($db->query("SELECT nama_kabupaten FROM kabupaten WHERE id=$kab_filter")->fetch_row()[0] ?? '') : ''?></p>
   </div>
 </div>
 
@@ -148,7 +142,7 @@ require_once 'header.php';
           <span class="material-symbols-outlined" style="font-size:22px;">ads_click</span>
         </div>
       </div>
-      <small class="text-muted mt-2 d-block tabular-nums" style="font-size:11.5px;">Target/bulan: <?=rupiah($target_bulanan)?></small>
+      <small class="text-muted mt-2 d-block tabular-nums" style="font-size:11.5px;">Acuan tahunan (musiman, tidak dibagi per bulan)</small>
     </div>
   </div>
   <div class="col-sm-6 col-xl-3">
@@ -185,7 +179,7 @@ require_once 'header.php';
 <div class="card mb-4">
   <div class="card-header d-flex align-items-center gap-2">
     <span class="material-symbols-outlined text-primary">show_chart</span>
-    <span class="fw-semibold">Tren Bulanan vs Target Kumulatif - <?=$tahun_filter?></span>
+    <span class="fw-semibold">Tren Realisasi & Kumulatif - <?=$tahun_filter?></span>
   </div>
   <div class="card-body">
     <div style="height:260px;position:relative;">
@@ -202,7 +196,7 @@ require_once 'header.php';
       <span class="fw-semibold">Rincian Capaian per Bulan</span>
     </div>
     <span class="badge" style="background:var(--md-sys-color-surface-container);color:var(--md-sys-color-on-surface);border:1px solid var(--md-sys-color-outline-variant);">
-      Target linear: tahunan &divide; 12
+      Kumulatif = penjumlahan Jan s.d. bulan berjalan
     </span>
   </div>
   <div class="card-body p-0">
@@ -213,37 +207,16 @@ require_once 'header.php';
             <th style="width:110px;">Bulan</th>
             <th style="text-align:right;">Transaksi</th>
             <th style="text-align:right;">Realisasi</th>
-            <th style="text-align:right;">Target Bulan</th>
             <th style="text-align:right;">Kum. Realisasi</th>
-            <th style="text-align:right;">Kum. Target</th>
-            <th style="text-align:center;width:110px;">Capaian Kum.</th>
           </tr>
         </thead>
         <tbody>
-          <?php foreach($rows as $r):
-            $pct = $r['pct'];
-            $bc = match(true) {
-                $pct === null => '',
-                $pct >= 100 => 'badge-success',
-                $pct >= 75 => 'badge-primary',
-                $pct >= 50 => 'badge-warning',
-                default => 'badge-danger'
-            };
-          ?>
+          <?php foreach($rows as $r): ?>
           <tr>
             <td class="fw-semibold"><?=$BN[$r['bulan']]?></td>
             <td style="text-align:right;" class="tabular-nums text-muted"><?=number_format($r['trx'], 0, ',', '.')?></td>
             <td style="text-align:right;" class="tabular-nums fw-semibold" style="color:var(--md-sys-color-primary);"><?=rupiah($r['realisasi'])?></td>
-            <td style="text-align:right;" class="tabular-nums text-muted"><?= $total_target > 0 ? rupiah($r['target_bln']) : '&mdash;' ?></td>
             <td style="text-align:right;" class="tabular-nums"><?=rupiah($r['kum_realisasi'])?></td>
-            <td style="text-align:right;" class="tabular-nums text-muted"><?= $total_target > 0 ? rupiah($r['kum_target']) : '&mdash;' ?></td>
-            <td style="text-align:center;">
-              <?php if ($pct !== null): ?>
-                <span class="badge <?=$bc?> tabular-nums"><?=persen_tanpa_pembulatan($pct, 1)?></span>
-              <?php else: ?>
-                <span class="text-muted">&mdash;</span>
-              <?php endif; ?>
-            </td>
           </tr>
           <?php endforeach; ?>
         </tbody>
@@ -252,9 +225,7 @@ require_once 'header.php';
             <td>Total <?=$tahun_filter?></td>
             <td style="text-align:right;" class="tabular-nums"><?=number_format($grand_trx, 0, ',', '.')?></td>
             <td style="text-align:right;" class="tabular-nums"><?=rupiah($grand_realisasi)?></td>
-            <td style="text-align:right;" class="tabular-nums"><?=rupiah($total_target)?></td>
-            <td colspan="2"></td>
-            <td style="text-align:center;" class="tabular-nums"><?=$pct_tahun === null ? '&mdash;' : persen_tanpa_pembulatan($pct_tahun, 1)?></td>
+            <td style="text-align:right;" class="tabular-nums">Target: <?=rupiah($total_target)?></td>
           </tr>
         </tfoot>
       </table>
@@ -288,18 +259,7 @@ new Chart(document.getElementById('chartBulanan'), {
         borderWidth: 2,
         tension: 0.25,
         pointRadius: 3,
-        yAxisID: 'y1'
-      },
-      {
-        type: 'line',
-        label: 'Kumulatif Target',
-        data: {$chart_kum_target},
-        borderColor: '#B4780A',
-        borderDash: [6, 4],
-        borderWidth: 2,
-        tension: 0,
-        pointRadius: 0,
-        yAxisID: 'y1'
+        yAxisID: 'y'
       }
     ]
   },
@@ -313,7 +273,6 @@ new Chart(document.getElementById('chartBulanan'), {
     },
     scales: {
       y: { position: 'left', ticks: { callback: v => 'Rp ' + Number(v).toLocaleString('id-ID'), font: { family: 'Roboto Mono', size: 10 } } },
-      y1: { position: 'right', grid: { display: false }, ticks: { callback: v => 'Rp ' + Number(v).toLocaleString('id-ID'), font: { family: 'Roboto Mono', size: 10 } } },
       x: { grid: { display: false }, ticks: { font: { size: 11 } } }
     }
   }
