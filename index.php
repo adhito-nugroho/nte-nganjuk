@@ -41,7 +41,15 @@ $pct_realisasi   = $total_target > 0 ? min($total_nte / $total_target * 100, 999
 $nte_bulan = [];
 $res = $db->query("SELECT bulan, SUM(nte_kth) as t FROM data_nte WHERE tahun=$tahun_filter GROUP BY bulan ORDER BY bulan");
 while ($r = $res->fetch_assoc()) $nte_bulan[(int)$r['bulan']] = (float)$r['t'];
-$chart_bar_data = json_encode(array_map(fn($i) => $nte_bulan[$i] ?? 0, range(1,12)));
+
+// Target linear per bulan — SATU-SATUNYA sumber angka target/bulan,
+// dipakai chart (Perbaikan 1) dan tabel Capaian per Bulan di bawah.
+$target_bulanan = $total_target > 0 ? $total_target / 12 : 0;
+$chart_bar_data = json_encode(array_map(
+    fn($i) => $i <= $bulan_akhir ? ($nte_bulan[$i] ?? 0) : null,
+    range(1, 12)
+));
+$chart_target_data = json_encode(array_fill(0, 12, $target_bulanan));
 
 // Warna bar: bulan s.d. periode berjalan normal, bulan berikutnya abu-abu "belum berjalan"
 $bar_colors = []; $bar_borders = []; $bar_hover = [];
@@ -78,11 +86,18 @@ $db_bulanan = [];
 for ($bi = 1; $bi <= 12; $bi++) {
     $rBulan = $nte_bulan[$bi] ?? 0;
     $db_kum += $rBulan;
+    // "Berjalan" murni dari tanggal sistem (via $bulan_akhir), bukan dari
+    // ada/tidaknya data — supaya konsisten walau bulan lama datanya kosong.
+    $berjalan = $bi <= $bulan_akhir;
+    $kumT = $target_bulanan * $bi;
     $db_bulanan[] = [
         'bulan' => $bi,
         'realisasi' => $rBulan,
         'trx' => $trx_bulan[$bi] ?? 0,
         'kum_realisasi' => $db_kum,
+        'kum_target' => $kumT,
+        'pct' => $kumT > 0 ? $db_kum / $kumT * 100 : null,
+        'berjalan' => $berjalan,
     ];
 }
 // ── NTE per kabupaten ─────────────────────────────────────────
@@ -328,18 +343,35 @@ require_once 'header.php';
               <th style="width:90px;">Bulan</th>
               <th style="text-align:right;">Transaksi</th>
               <th style="text-align:right;">Realisasi</th>
-              <th style="text-align:right;">Kumulatif</th>
+              <th style="text-align:right;">Kum. Realisasi</th>
+              <th style="text-align:right;">Kum. Target</th>
+              <th style="min-width:150px;">Capaian Kum.</th>
             </tr>
           </thead>
           <tbody>
             <?php foreach($db_bulanan as $br):
-              $future = $br['bulan'] > $bulan_akhir;
+              $future = !$br['berjalan'];
+              $pct_b = (!$future && $br['pct'] !== null) ? $br['pct'] : null;
+              $bc_b = $pct_b===null?'':($pct_b>=100?'badge-success':($pct_b>=75?'badge-primary':($pct_b>=50?'badge-warning':'badge-danger')));
+              $bar_c = $pct_b===null?'var(--md-sys-color-outline)':($pct_b>=100?'var(--md-sys-color-tertiary)':($pct_b>=75?'var(--md-sys-color-primary)':($pct_b>=50?'var(--md-sys-color-secondary)':'var(--md-sys-color-error)')));
+              $dash = '<span style="color:var(--md-sys-color-outline);">—</span>';
             ?>
             <tr style="<?=$future?'opacity:.55;':''?>">
               <td><span style="font-weight:600;"><?=$BL[$br['bulan']]?></span><?=$future?' <span class="badge" style="background:var(--md-sys-color-surface-container-high);color:var(--md-sys-color-on-surface-variant);font-size:10px;">belum berjalan</span>':''?></td>
-              <td style="text-align:right;" class="tabular-nums text-muted"><?=number_format($br['trx'], 0, ',', '.')?></td>
-              <td style="text-align:right;" class="tabular-nums"><?=rupiah($br['realisasi'])?></td>
-              <td style="text-align:right;" class="tabular-nums text-muted"><?=rupiah($br['kum_realisasi'])?></td>
+              <td style="text-align:right;" class="tabular-nums text-muted"><?=$future?'—':number_format($br['trx'], 0, ',', '.')?></td>
+              <td style="text-align:right;" class="tabular-nums"><?=$future?$dash:rupiah($br['realisasi'])?></td>
+              <td style="text-align:right;" class="tabular-nums text-muted"><?=$future?$dash:rupiah($br['kum_realisasi'])?></td>
+              <td style="text-align:right;" class="tabular-nums text-muted"><?=$total_target>0?rupiah($br['kum_target']):'—'?></td>
+              <td>
+                <?php if($pct_b!==null): ?>
+                  <div class="d-flex align-items-center gap-2">
+                    <div class="prog-track" style="flex:1;margin-top:0;"><div class="prog-fill" style="width:<?=min($pct_b,100)?>%;background:<?=$bar_c?>;"></div></div>
+                    <span class="badge <?=$bc_b?> tabular-nums"><?=persen_tanpa_pembulatan($pct_b,1)?></span>
+                  </div>
+                <?php else: ?>
+                  <?=$dash?>
+                <?php endif; ?>
+              </td>
             </tr>
             <?php endforeach; ?>
           </tbody>
@@ -367,15 +399,19 @@ require_once 'header.php';
               <th>Kabupaten</th>
               <th style="text-align:right;">Realisasi</th>
               <th style="text-align:right;">Target</th>
-              <th style="text-align:center;width:80px;">%</th>
+              <th style="text-align:right;">Kontribusi</th>
+              <th style="text-align:center;width:130px;">%</th>
             </tr>
           </thead>
           <tbody>
             <?php $idx=1; if($top_penyuluh->num_rows===0): ?>
-            <tr><td colspan="6" style="text-align:center;padding:24px;color:var(--md-sys-color-on-surface-variant);">Belum ada data transaksi <?=$tahun_filter?>.</td></tr>
+            <tr><td colspan="7" style="text-align:center;padding:24px;color:var(--md-sys-color-on-surface-variant);">Belum ada data transaksi <?=$tahun_filter?>.</td></tr>
             <?php else: while($row=$top_penyuluh->fetch_assoc()):
               $pct_t = $row['target']>0 ? $row['realisasi']/$row['target']*100 : 0;
               $bc = $pct_t>=100?'badge-success':($pct_t>=75?'badge-primary':($pct_t>=50?'badge-warning':'badge-danger'));
+              // Kontribusi thd total realisasi tahun berjalan (bukan thd target).
+              $kontribusi = $total_nte > 0 ? $row['realisasi']/$total_nte*100 : 0;
+              $cekData = $row['target'] > 0 && $pct_t > 200;
             ?>
             <tr>
               <td class="tabular-nums text-muted"><?=$idx++?></td>
@@ -383,9 +419,13 @@ require_once 'header.php';
               <td><span class="badge" style="background:var(--md-sys-color-surface-container);color:var(--md-sys-color-on-surface);border:1px solid var(--md-sys-color-outline-variant);"><?=h($row['nama_kabupaten'])?></span></td>
               <td style="text-align:right;" class="tabular-nums"><strong style="color:var(--md-sys-color-primary);"><?=rupiah($row['realisasi'])?></strong></td>
               <td style="text-align:right;color:var(--md-sys-color-on-surface-variant);" class="tabular-nums"><?=$row['target']>0?rupiah($row['target']):'—'?></td>
+              <td style="text-align:right;" class="tabular-nums text-muted"><?=persen_tanpa_pembulatan($kontribusi,1)?></td>
               <td style="text-align:center;">
                 <?php if($row['target']>0): ?>
                   <span class="badge <?=$bc?> tabular-nums"><?=persen_tanpa_pembulatan($pct_t,1)?></span>
+                  <?php if($cekData): ?>
+                    <span class="badge badge-warning tabular-nums" title="Capaian >200% — kemungkinan anomali input target, cek manual">cek data</span>
+                  <?php endif; ?>
                 <?php else: ?>
                   <span style="color:var(--md-sys-color-outline);">—</span>
                 <?php endif; ?>
@@ -431,21 +471,30 @@ if(elBar){
     data:{
       labels: BL,
       datasets:[{
-        label:'Realisasi NTE',
+        label:'Realisasi',
         data: {$chart_bar_data},
         backgroundColor: {$chart_bar_colors},
         borderColor: {$chart_bar_borders}, borderWidth:2, borderRadius:7,
         hoverBackgroundColor: {$chart_bar_hover}
+      },{
+        type:'line',
+        label:'Target',
+        data: {$chart_target_data},
+        borderColor:'#B4780A', backgroundColor:'#B4780A',
+        borderWidth:2, tension:0, fill:false,
+        pointRadius:3, pointHoverRadius:5, pointStyle:'circle'
       }]
     },
     options:{
       responsive:false, maintainAspectRatio:false,
+      interaction:{mode:'index',intersect:false},
       plugins:{
-        legend:{display:false},
-        tooltip:{...tip,callbacks:{
+        legend:{display:true,position:'bottom',labels:{font:{size:11},boxWidth:14,usePointStyle:true}},
+        tooltip:{...tip,mode:'index',callbacks:{
           label:c=>{
-            if(c.dataIndex>=bulanAkhir) return ' Belum berjalan';
-            return ' '+fmtRupiah(c.raw);
+            if(c.dataset.label==='Target') return ' Target: '+fmtRupiah(c.raw);
+            if(c.dataIndex>=bulanAkhir) return ' Realisasi: Belum berjalan';
+            return ' Realisasi: '+fmtRupiah(c.raw);
           }
         }}
       },
