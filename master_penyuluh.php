@@ -113,6 +113,10 @@ require_once 'header.php';
       <span class="material-symbols-outlined" style="font-size:18px;">merge</span>
       Gabung Duplikat
     </a>
+    <a href="bersih_penyuluh.php" class="btn btn-outline-danger btn-sm">
+      <span class="material-symbols-outlined" style="font-size:18px;">person_remove</span>
+      Bersihkan Penyuluh
+    </a>
     <button class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalTambah">
       <span class="material-symbols-outlined" style="font-size:18px;">person_add</span>
       Tambah Penyuluh

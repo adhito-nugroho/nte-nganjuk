@@ -108,6 +108,10 @@ $appLogoOk = is_file($appLogoPath);
       <span class="material-symbols-outlined">merge</span>
       <span>Gabung Duplikat</span>
     </a>
+    <a href="bersih_penyuluh.php" class="nav-link <?= (basename($_SERVER['PHP_SELF'])=='bersih_penyuluh.php')?'active':'' ?>">
+      <span class="material-symbols-outlined">person_remove</span>
+      <span>Bersihkan Penyuluh</span>
+    </a>
   </div>
 
   <div class="sidebar-footer">
