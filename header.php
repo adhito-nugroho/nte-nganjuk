@@ -78,6 +78,10 @@ $appLogoOk = is_file($appLogoPath);
       <span class="material-symbols-outlined">person_celebrate</span>
       <span>Realisasi per Penyuluh</span>
     </a>
+    <a href="laporan_kth.php" class="nav-link <?= (basename($_SERVER['PHP_SELF'])=='laporan_kth.php')?'active':'' ?>">
+      <span class="material-symbols-outlined">forest</span>
+      <span>Realisasi per KTH</span>
+    </a>
     <a href="laporan_bulanan.php" class="nav-link <?= (basename($_SERVER['PHP_SELF'])=='laporan_bulanan.php')?'active':'' ?>">
       <span class="material-symbols-outlined">calendar_month</span>
       <span>Capaian per Bulan</span>
